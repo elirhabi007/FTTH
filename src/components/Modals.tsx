@@ -83,21 +83,29 @@ export const ProjectsModal: React.FC<{
   activeId: string | null;
   onClose: () => void;
   onOpenProject: (p: SavedProject) => void;
+  onDownloadProject: (p: SavedProject) => void;
   onDeleteProject: (id: string) => void;
   onNewProject: () => void;
+  onLoadDemo: () => void;
   onDownloadJson: () => void;
   onUploadJson: (content: string, filename: string) => void;
+  onTryNativeOpen?: () => Promise<boolean>;
 }> = ({
   open,
   projects,
   activeId,
   onClose,
   onOpenProject,
+  onDownloadProject,
   onDeleteProject,
   onNewProject,
+  onLoadDemo,
   onDownloadJson,
   onUploadJson,
+  onTryNativeOpen,
 }) => {
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
   if (!open) return null;
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -111,47 +119,80 @@ export const ProjectsModal: React.FC<{
     e.target.value = '';
   };
 
+  const handleOpenClick = async () => {
+    if (onTryNativeOpen) {
+      const handled = await onTryNativeOpen();
+      if (handled) return;
+    }
+    fileInputRef.current?.click();
+  };
+
   return (
     <ModalShell
-      title="Proyek tersimpan"
-      subtitle="Disimpan di browser lokal · dapat diekspor sebagai JSON"
+      title="Proyek JSON"
+      subtitle="Penyimpanan file JSON langsung · tanpa localStorage"
+      maxWidth="max-w-2xl"
       onClose={onClose}
-      headerActions={
-        <>
+    >
+      <div className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onNewProject}
-            className="flex items-center gap-1 rounded-md bg-hijau px-2.5 py-1.5 text-[11.5px] font-semibold text-[#04150F] hover:opacity-90"
+            className="flex items-center gap-1 whitespace-nowrap rounded-md bg-hijau px-3 py-1.5 text-[11.5px] font-semibold text-[#04150F] hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
             Proyek baru
           </button>
           <button
             type="button"
-            onClick={onDownloadJson}
-            className="flex items-center gap-1 rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
+            onClick={onLoadDemo}
+            className="whitespace-nowrap rounded-md bg-raise px-3 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
           >
-            <Download className="h-3.5 w-3.5" />
-            Unduh JSON
+            Muat contoh
           </button>
-          <label className="flex cursor-pointer items-center gap-1 rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2">
-            <Upload className="h-3.5 w-3.5" />
-            Muat JSON
-            <input type="file" accept=".json" onChange={handleFile} className="hidden" />
-          </label>
-        </>
-      }
-    >
-      <div className="space-y-2 p-4">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onDownloadJson}
+              className="flex items-center gap-1 whitespace-nowrap rounded-md bg-raise px-3 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Unduh JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenClick()}
+              className="flex items-center gap-1 whitespace-nowrap rounded-md bg-biru px-3 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Buka JSON
+            </button>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFile}
+            className="hidden"
+          />
+        </div>
+        <p className="rounded-lg border border-line bg-ink/70 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+          Daftar di bawah hanya aktif selama tab browser terbuka. Gunakan{' '}
+          <strong className="text-txt">Simpan</strong> atau <strong className="text-txt">Unduh JSON</strong>{' '}
+          untuk menyimpan proyek ke file <span className="font-mono text-txt">.json</span>, dan{' '}
+          <strong className="text-txt">Buka JSON</strong> untuk membukanya kembali.
+        </p>
         {projects.length === 0 ? (
           <p className="py-8 text-center text-[12.5px] text-dim">
-            Belum ada proyek tersimpan. Klik Simpan untuk menyimpan lembar kerja saat ini.
+            Belum ada proyek di sesi ini. Klik <strong className="text-txt">Buka JSON</strong> untuk
+            memuat file atau <strong className="text-txt">Proyek baru</strong> untuk memulai.
           </p>
         ) : (
           projects.map((p) => (
             <div
               key={p.id}
-              className={`flex items-center gap-3 rounded-lg border p-3 ${
+              className={`flex items-center gap-2.5 rounded-lg border p-3 ${
                 activeId === p.id ? 'border-biru bg-raise/45' : 'border-line bg-ink'
               }`}
             >
@@ -170,8 +211,18 @@ export const ProjectsModal: React.FC<{
               </button>
               <button
                 type="button"
+                onClick={() => onDownloadProject(p)}
+                aria-label={`Unduh JSON ${p.nama}`}
+                title={`Unduh ${p.nama}.json`}
+                className="grid h-8 w-8 place-items-center rounded-md bg-raise text-muted hover:bg-raise2 hover:text-txt"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onDeleteProject(p.id)}
-                aria-label={`Hapus proyek ${p.nama}`}
+                aria-label={`Tutup proyek ${p.nama} dari daftar sesi`}
+                title="Hapus dari daftar sesi"
                 className="grid h-8 w-8 place-items-center rounded-md bg-raise text-muted hover:bg-merah hover:text-white"
               >
                 <Trash2 className="h-3.5 w-3.5" />

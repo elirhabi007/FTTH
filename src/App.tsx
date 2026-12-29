@@ -4,6 +4,7 @@ import {
   GitBranch,
   MapPin,
   Server,
+  Layers,
   PanelLeft,
   ChevronLeft,
   ChevronRight,
@@ -66,9 +67,14 @@ import {
 } from './core/ftthLogic';
 import { createEmptyState } from './core/seedData';
 import {
+  JsonFileHandle,
+  createDemoSavedProject,
   deleteProjectById,
   ensureInitialProject,
   loadProjects,
+  openJsonFileWithHandle,
+  sanitizeJsonFilename,
+  saveJsonFile,
   setActiveProjectId,
   triggerDownload,
   upsertProject,
@@ -78,6 +84,7 @@ import { SidePanel } from './components/SidePanel';
 import { DashboardView } from './components/DashboardView';
 import { MapView } from './components/MapView';
 import { OltView } from './components/OltView';
+import { OtbView } from './components/OtbView';
 import { SplitterPopup } from './components/SplitterPopup';
 import {
   AppDialog,
@@ -114,7 +121,7 @@ export default function App() {
   const [projectName, setProjectName] = useState<string | null>(initialProject.nama);
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => loadProjects());
   const [dirty, setDirty] = useState(false);
-  const [autosave, setAutosave] = useState(true);
+  const fileHandleRef = useRef<JsonFileHandle | null>(null);
 
   const [history, setHistory] = useState<Snapshot[]>(() => [
     { items: cloneItems(initialProject.data.items), counters: { ...initialProject.data.urut } },
@@ -205,43 +212,57 @@ export default function App() {
   }, []);
 
   const performSave = useCallback(
-    (silent: boolean, forcedName?: string) => {
+    (forcedName?: string, forceSaveAs = false) => {
       const name = forcedName ?? stateRef.current.projectName;
       if (!name) {
-        if (!silent) {
-          setDialog({
-            type: 'prompt',
-            title: 'Simpan proyek',
-            message: 'Masukkan nama proyek untuk disimpan di browser lokal.',
-            defaultValue: `Jalur ${new Date().toISOString().slice(0, 10)}`,
-            confirmLabel: 'Simpan',
-            onConfirm: (val) => {
-              const trimmed = (val || '').trim();
-              if (!trimmed) return;
-              performSave(false, trimmed);
-            },
-          });
-        }
+        setDialog({
+          type: 'prompt',
+          title: 'Simpan sebagai file JSON',
+          message: 'Masukkan nama proyek untuk file .json.',
+          defaultValue: `Jalur_${new Date().toISOString().slice(0, 10)}`,
+          confirmLabel: 'Simpan JSON',
+          onConfirm: (val) => {
+            const trimmed = (val || '').trim();
+            if (!trimmed) return;
+            performSave(trimmed, forceSaveAs);
+          },
+        });
         return;
       }
-      const saved = upsertProject(stateRef.current.projectId, name, buildPayload());
-      setProjectId(saved.id);
-      setProjectName(saved.nama);
-      setSavedProjects(loadProjects());
-      setDirty(false);
-      if (!silent) notify(`Proyek "${saved.nama}" tersimpan.`, 'ok');
+      const payload = buildPayload();
+      const jsonText = JSON.stringify(payload, null, 2);
+      const targetHandle = forceSaveAs ? null : fileHandleRef.current;
+
+      void saveJsonFile(name, jsonText, targetHandle).then((res) => {
+        if (res.mode === 'cancelled') return;
+        fileHandleRef.current = res.handle;
+        const saved = upsertProject(stateRef.current.projectId, res.savedName || name, payload);
+        setProjectId(saved.id);
+        setProjectName(saved.nama);
+        setSavedProjects(loadProjects());
+        setDirty(false);
+        const filename = sanitizeJsonFilename(saved.nama);
+        notify(
+          res.mode === 'file'
+            ? `File "${filename}" berhasil disimpan.`
+            : `File "${filename}" berhasil diunduh.`,
+          'ok'
+        );
+      });
     },
     [buildPayload, notify]
   );
 
-  // Debounced autosave
+  // Warn before leaving page if there are unsaved JSON edits
   useEffect(() => {
-    if (!autosave || !dirty || !projectId) return;
-    const timer = setTimeout(() => {
-      performSave(true);
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [autosave, dirty, projectId, items, counters, performSave]);
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -251,7 +272,7 @@ export default function App() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        performSave(false);
+        performSave();
         return;
       }
       if (inInput) return;
@@ -482,6 +503,23 @@ export default function App() {
               a.joinJarak = 0;
               a.peta = [];
             }
+          });
+          // Clean up dangling feeder/core references in OTB and OLT ports
+          (draft.otbs || []).forEach((otb) => {
+            otb.ports.forEach((p) => {
+              if (p.feederId === feederId || (p.cableId !== null && cids.has(p.cableId))) {
+                p.feederId = null;
+                p.cableId = null;
+              }
+            });
+          });
+          (draft.olts || []).forEach((olt) => {
+            olt.ports.forEach((p) => {
+              if (p.feederId === feederId || (p.cableId !== null && cids.has(p.cableId))) {
+                p.feederId = null;
+                p.cableId = null;
+              }
+            });
           });
           if (draft.feederAktif === feederId) draft.feederAktif = null;
         });
@@ -935,29 +973,52 @@ export default function App() {
   };
 
   // Load / New / JSON Import
-  const applyLoadedPayload = (raw: unknown, id: string | null, name: string | null) => {
+  const applyLoadedPayload = (
+    raw: unknown,
+    id: string | null,
+    name: string | null,
+    handle: JsonFileHandle | null = null,
+    registerInSession = false
+  ) => {
     try {
       const norm = normalizePayload(raw);
+      const nextPayload: ProjectPayload = {
+        format: 4,
+        items: cloneItems(norm.items),
+        urut: { ...norm.counters },
+        tampilan: { ...norm.view },
+      };
+      let nextId = id;
+      let nextName = name || 'Proyek JSON';
+      if (registerInSession) {
+        const saved = upsertProject(id, nextName, nextPayload);
+        nextId = saved.id;
+        nextName = saved.nama;
+        setSavedProjects(loadProjects());
+      } else {
+        setActiveProjectId(id);
+      }
+      fileHandleRef.current = handle;
       setItems(norm.items);
       setCounters(norm.counters);
       setView(norm.view);
-      setProjectId(id);
-      setProjectName(name);
-      setActiveProjectId(id);
+      setProjectId(nextId);
+      setProjectName(nextName);
       setHistory([{ items: cloneItems(norm.items), counters: { ...norm.counters } }]);
       setHistoryIdx(0);
       setFokusBox(null);
       setFokusCore(null);
       setSplitterMenu(null);
-      setDirty(id === null);
-      notify(`Proyek "${name || 'JSON'}" dibuka.`, 'ok');
+      setDirty(false);
+      notify(`File "${sanitizeJsonFilename(nextName)}" dibuka.`, 'ok');
     } catch (err) {
-      notify(`Gagal membaca data proyek: ${(err as Error).message}`, 'err');
+      notify(`Gagal membaca file JSON: ${(err as Error).message}`, 'err');
     }
   };
 
   const handleNewProject = () => {
     const empty = createEmptyState();
+    fileHandleRef.current = null;
     setItems(empty.items);
     setCounters(empty.counters);
     setView({ scale: 0.9, offsetX: 36, offsetY: 60 });
@@ -970,7 +1031,15 @@ export default function App() {
     setFokusCore(null);
     setProjectsOpen(false);
     setDirty(false);
-    notify('Proyek baru siap dimulai.', 'info');
+    notify('Proyek baru siap dimulai. Simpan akan membuat file JSON baru.', 'info');
+  };
+
+  const handleLoadDemo = () => {
+    const demo = createDemoSavedProject();
+    const saved = upsertProject(demo.id, demo.nama, demo.data);
+    setSavedProjects(loadProjects());
+    applyLoadedPayload(saved.data, saved.id, saved.nama, null, false);
+    setProjectsOpen(false);
   };
 
   const viewLabel =
@@ -980,17 +1049,20 @@ export default function App() {
         ? 'Peta lokasi'
         : activeView === 'olt'
           ? 'Manajemen OLT'
-          : 'Lembar kerja';
+          : activeView === 'otb'
+            ? 'Manajemen OTB'
+            : 'Lembar kerja';
 
   const activeMenuBox = splitterMenu
     ? items.boxes.find((b) => b.id === splitterMenu.boxId) || null
     : null;
 
-  const navItems: { id: AppView; label: string; icon: React.ReactNode }[] = [
-    { id: 'ringkasan', label: 'Ringkasan', icon: <LayoutDashboard className="h-[18px] w-[18px]" /> },
-    { id: 'desain', label: 'Lembar kerja', icon: <GitBranch className="h-[18px] w-[18px]" /> },
-    { id: 'peta', label: 'Peta lokasi', icon: <MapPin className="h-[18px] w-[18px]" /> },
-    { id: 'olt', label: 'Manajemen OLT', icon: <Server className="h-[18px] w-[18px]" /> },
+  const navItems: { id: AppView; label: string; shortLabel: string; icon: React.ReactNode }[] = [
+    { id: 'ringkasan', label: 'Ringkasan', shortLabel: 'Ringkas', icon: <LayoutDashboard className="h-[18px] w-[18px]" /> },
+    { id: 'desain', label: 'Lembar kerja', shortLabel: 'Desain', icon: <GitBranch className="h-[18px] w-[18px]" /> },
+    { id: 'peta', label: 'Peta lokasi', shortLabel: 'Peta', icon: <MapPin className="h-[18px] w-[18px]" /> },
+    { id: 'olt', label: 'Manajemen OLT', shortLabel: 'OLT', icon: <Server className="h-[18px] w-[18px]" /> },
+    { id: 'otb', label: 'Manajemen OTB', shortLabel: 'OTB', icon: <Layers className="h-[18px] w-[18px]" /> },
   ];
 
   return (
@@ -1204,7 +1276,8 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => performSave(false)}
+              onClick={() => performSave()}
+              title="Simpan sebagai file JSON (Ctrl+S)"
               className="flex items-center gap-1 whitespace-nowrap rounded-md bg-biru px-2.5 py-1 text-[11.5px] font-semibold text-white hover:opacity-90"
             >
               <Save className="h-3.5 w-3.5" />
@@ -1410,6 +1483,7 @@ export default function App() {
             <main className="min-w-0 flex-1">
               <OltView
                 items={items}
+                onOpenOtb={() => setActiveView('otb')}
                 onAddOlt={() =>
                   commit((d, c) => {
                     const idx = d.olts.length;
@@ -1422,6 +1496,8 @@ export default function App() {
                       sfpBawaan: 5,
                       ports: Array.from({ length: 4 }, (_, i) => ({
                         no: i + 1,
+                        otbId: null,
+                        otbPortNo: null,
                         feederId: null,
                         cableId: null,
                         sfp: 5,
@@ -1444,6 +1520,8 @@ export default function App() {
                     while (o.ports.length < clamped) {
                       o.ports.push({
                         no: o.ports.length + 1,
+                        otbId: null,
+                        otbPortNo: null,
                         feederId: null,
                         cableId: null,
                         sfp: o.sfpBawaan || 5,
@@ -1483,11 +1561,110 @@ export default function App() {
               />
             </main>
           )}
+
+          {activeView === 'otb' && (
+            <main className="min-w-0 flex-1">
+              <OtbView
+                items={items}
+                onOpenOlt={() => setActiveView('olt')}
+                onAddOtb={() =>
+                  commit((d, c) => {
+                    d.otbs = Array.isArray(d.otbs) ? d.otbs : [];
+                    const idx = d.otbs.length;
+                    const cap = 12;
+                    d.otbs.push({
+                      id: c.otb++,
+                      nama: `OTB ${idx + 1}`,
+                      kapasitas: cap,
+                      tipeKonektor: 'SC/APC',
+                      lokasi: '',
+                      ports: Array.from({ length: cap }, (_, i) => ({
+                        no: i + 1,
+                        feederId: null,
+                        cableId: null,
+                        catatan: '',
+                      })),
+                    });
+                  }, true)
+                }
+                onUpdateOtb={(id, patch) =>
+                  commit((d) => {
+                    const b = (d.otbs || []).find((x) => x.id === id);
+                    if (b) Object.assign(b, patch);
+                  }, true)
+                }
+                onSetOtbPortCount={(id, count) =>
+                  commit((d) => {
+                    const b = (d.otbs || []).find((x) => x.id === id);
+                    if (!b) return;
+                    const clamped = Math.max(4, Math.min(48, count));
+                    b.kapasitas = clamped;
+                    while (b.ports.length < clamped) {
+                      b.ports.push({
+                        no: b.ports.length + 1,
+                        feederId: null,
+                        cableId: null,
+                        catatan: '',
+                      });
+                    }
+                    b.ports.length = clamped;
+                    b.ports.forEach((p, i) => {
+                      p.no = i + 1;
+                    });
+                    // Clear OLT references pointing to trimmed OTB ports
+                    (d.olts || []).forEach((olt) => {
+                      olt.ports.forEach((p) => {
+                        if (p.otbId === id && p.otbPortNo !== null && p.otbPortNo !== undefined && p.otbPortNo > clamped) {
+                          p.otbPortNo = null;
+                        }
+                      });
+                    });
+                  }, true)
+                }
+                onUpdateOtbPort={(otbId, portNo, patch) =>
+                  commit((d) => {
+                    const b = (d.otbs || []).find((x) => x.id === otbId);
+                    const p = b?.ports.find((x) => x.no === portNo);
+                    if (p) Object.assign(p, patch);
+                  }, true)
+                }
+                onDeleteOtb={(id) => {
+                  const b = (items.otbs || []).find((x) => x.id === id);
+                  if (!b) return;
+                  setDialog({
+                    type: 'confirm',
+                    title: `Hapus ${b.nama}?`,
+                    message:
+                      'Sambungan patchcord dari OLT yang mengarah ke OTB ini akan dilepas.',
+                    danger: true,
+                    confirmLabel: 'Hapus OTB',
+                    onConfirm: () => {
+                      commit((d) => {
+                        d.otbs = (d.otbs || []).filter((x) => x.id !== id);
+                        (d.olts || []).forEach((olt) => {
+                          olt.ports.forEach((p) => {
+                            if (p.otbId === id) {
+                              p.otbId = null;
+                              p.otbPortNo = null;
+                            }
+                          });
+                        });
+                      }, true);
+                      notify(`${b.nama} dihapus.`, 'info');
+                    },
+                  });
+                }}
+              />
+            </main>
+          )}
         </div>
 
         {/* Bottom Status Bar (real data counts + save state) */}
         <footer className="hidden h-[28px] shrink-0 items-center gap-4 border-t border-line bg-panel px-3.5 font-mono text-[10.5px] tabular-nums text-muted md:flex">
           <div className="flex items-center gap-3.5">
+            <span>
+              OTB <strong className="text-txt">{(items.otbs || []).length}</strong>
+            </span>
             <span>
               FEEDER <strong className="text-txt">{items.feeders.length}</strong>
             </span>
@@ -1511,18 +1688,12 @@ export default function App() {
           <div className="h-3.5 w-px bg-line" />
 
           <span className="truncate text-dim">
-            {projectName ? `${projectName} · ${dirty ? 'belum tersimpan' : 'tersimpan'}` : 'Belum disimpan'}
+            {projectName
+              ? `${projectName} · ${dirty ? 'belum disimpan ke JSON' : 'mode file JSON'}`
+              : 'Belum disimpan · mode file JSON'}
           </span>
 
-          <label className="flex cursor-pointer select-none items-center gap-1.5 text-dim hover:text-txt">
-            <input
-              type="checkbox"
-              checked={autosave}
-              onChange={(e) => setAutosave(e.target.checked)}
-              className="h-3 w-3 accent-biru"
-            />
-            simpan otomatis
-          </label>
+          <span className="hidden text-dim/80 lg:inline">Tanpa localStorage</span>
 
           <span className="ml-auto hidden truncate text-dim xl:block">
             Spasi + seret: geser · Gulir: zoom · Klik-kanan splice/ODP: hapus · Klik 2× splice: balik arah
@@ -1546,7 +1717,7 @@ export default function App() {
                 }`}
               >
                 {n.icon}
-                <span>{n.label}</span>
+                <span>{n.shortLabel}</span>
               </button>
             );
           })}
@@ -1672,28 +1843,48 @@ export default function App() {
         activeId={projectId}
         onClose={() => setProjectsOpen(false)}
         onOpenProject={(p) => {
-          applyLoadedPayload(p.data, p.id, p.nama);
+          applyLoadedPayload(p.data, p.id, p.nama, null, false);
           setProjectsOpen(false);
+        }}
+        onDownloadProject={(p) => {
+          const filename = sanitizeJsonFilename(p.nama);
+          triggerDownload(filename, JSON.stringify(p.data, null, 2), 'application/json');
+          notify(`File "${filename}" diunduh.`, 'ok');
         }}
         onDeleteProject={(id) => {
           const next = deleteProjectById(id);
           setSavedProjects(next);
           if (projectId === id) {
+            fileHandleRef.current = null;
             setProjectId(null);
             setProjectName(null);
             setDirty(true);
           }
-          notify('Proyek dihapus.', 'info');
+          notify('Proyek dihapus dari daftar sesi.', 'info');
         }}
         onNewProject={handleNewProject}
+        onLoadDemo={handleLoadDemo}
         onDownloadJson={() => {
-          const filename = `${(projectName || 'ftth-core').replace(/[^\w-]+/g, '_')}.json`;
-          triggerDownload(filename, JSON.stringify(buildPayload(), null, 2), 'application/json');
-          notify('Cadangan JSON diunduh.', 'ok');
+          performSave(projectName || undefined, true);
         }}
         onUploadJson={(content, filename) => {
-          applyLoadedPayload(content, null, filename.replace(/\.json$/i, ''));
+          applyLoadedPayload(content, null, filename.replace(/\.json$/i, ''), null, true);
           setProjectsOpen(false);
+        }}
+        onTryNativeOpen={async () => {
+          const result = await openJsonFileWithHandle();
+          if (result.status === 'unsupported') return false;
+          if (result.status === 'opened' && result.content !== undefined) {
+            applyLoadedPayload(
+              result.content,
+              null,
+              (result.filename || 'proyek').replace(/\.json$/i, ''),
+              result.handle || null,
+              true
+            );
+            setProjectsOpen(false);
+          }
+          return true;
         }}
       />
 

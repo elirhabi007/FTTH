@@ -64,6 +64,9 @@ export const OLT_MEREK: Record<string, { nama: string; port: number[]; sfp: numb
   LAIN: { nama: 'Lainnya', port: [1, 2, 4, 8, 16], sfp: 5 },
 };
 
+export const OTB_KAPASITAS = [4, 6, 8, 12, 24, 48] as const;
+export const OTB_KONEKTOR = ['SC/APC', 'SC/UPC', 'LC/APC', 'FC/UPC'] as const;
+
 export const MAP_LAYERS: Record<
   MapLayerId,
   { nama: string; maksZ: number; url: string; lapis2?: string; kredit: string }
@@ -90,7 +93,7 @@ export const MAP_LAYERS: Record<
   },
 };
 
-export type AppView = 'ringkasan' | 'desain' | 'peta' | 'olt';
+export type AppView = 'ringkasan' | 'desain' | 'peta' | 'olt' | 'otb';
 export type ToolMode = 'cable' | 'box' | 'connect';
 export type DistanceScale = 'padat' | 'nyata' | 'seragam';
 export type BoxDisplay = 'lengkap' | 'ringkas';
@@ -201,6 +204,8 @@ export const DEFAULT_OPT: OpticalConfig = {
 
 export interface OltPort {
   no: number;
+  otbId?: number | null;
+  otbPortNo?: number | null;
   feederId: number | null;
   cableId: number | null;
   sfp: number;
@@ -217,6 +222,22 @@ export interface OltDevice {
   ports: OltPort[];
 }
 
+export interface OtbPort {
+  no: number;
+  feederId: number | null;
+  cableId: number | null;
+  catatan: string;
+}
+
+export interface OtbDevice {
+  id: number;
+  nama: string;
+  kapasitas: number;
+  tipeKonektor: string;
+  lokasi: string;
+  ports: OtbPort[];
+}
+
 export interface IdCounters {
   cable: number;
   box: number;
@@ -225,6 +246,7 @@ export interface IdCounters {
   tube: number;
   feeder: number;
   olt: number;
+  otb: number;
 }
 
 export interface ViewState {
@@ -245,6 +267,7 @@ export interface FtthItems {
   baseCableY: number;
   opt: OpticalConfig;
   olts: OltDevice[];
+  otbs: OtbDevice[];
   feeders: Feeder[];
   skalaJarak: DistanceScale;
   tampilODP: BoxDisplay;

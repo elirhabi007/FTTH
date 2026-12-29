@@ -4,6 +4,7 @@ import {
   JumperLink,
   OdpBox,
   OltDevice,
+  OtbDevice,
   OpticalConfig,
   ProjectPayload,
   RUGI_SPLITTER,
@@ -226,17 +227,43 @@ export function ensureFeedersAndMigration(items: FtthItems, counters?: IdCounter
   items.links = Array.isArray(items.links) ? items.links : [];
   items.gaps = Array.isArray(items.gaps) ? items.gaps : [];
   items.olts = Array.isArray(items.olts) ? items.olts : [];
+  items.otbs = Array.isArray(items.otbs) ? items.otbs : [];
   items.opt = getOptConfig(items);
   items.skalaJarak = items.skalaJarak || 'padat';
   items.tampilODP = items.tampilODP || 'lengkap';
   if (items.feederAktif === undefined) items.feederAktif = null;
 
-  // Migrate OLTs (per-port sfp & catatan)
+  // Migrate OTBs
+  items.otbs.forEach((b) => {
+    const cap = Math.max(1, Number(b.kapasitas) || (b.ports?.length || 12));
+    b.kapasitas = cap;
+    b.tipeKonektor = b.tipeKonektor || 'SC/APC';
+    b.lokasi = b.lokasi || '';
+    b.ports = (Array.isArray(b.ports) ? b.ports : []).map((p, i) => ({
+      no: p.no || i + 1,
+      feederId: p.feederId ?? null,
+      cableId: p.cableId ?? null,
+      catatan: p.catatan || '',
+    }));
+    while (b.ports.length < cap) {
+      b.ports.push({
+        no: b.ports.length + 1,
+        feederId: null,
+        cableId: null,
+        catatan: '',
+      });
+    }
+    b.ports.length = cap;
+  });
+
+  // Migrate OLTs (per-port sfp, catatan, and optional OTB link)
   items.olts.forEach((o) => {
     const legacy = (o as unknown as { sfp?: number }).sfp;
     if (o.sfpBawaan === undefined) o.sfpBawaan = legacy !== undefined ? legacy : 5;
     o.ports = (o.ports || []).map((p, i) => ({
       no: p.no || i + 1,
+      otbId: p.otbId ?? null,
+      otbPortNo: p.otbPortNo ?? null,
       feederId: p.feederId ?? null,
       cableId: p.cableId ?? null,
       sfp: p.sfp !== undefined ? p.sfp : o.sfpBawaan,
@@ -1173,11 +1200,47 @@ export function panjangJalur(items: FtthItems, box: OdpBox | null | undefined): 
   return m + totalJoinJarak(items, box.feederId);
 }
 
+export function findOltForOtbPort(
+  items: FtthItems,
+  otbId: number,
+  portNo: number
+): { olt: OltDevice; port: OltDevice['ports'][number] } | null {
+  for (const o of items.olts || []) {
+    for (const p of o.ports || []) {
+      if (p.otbId === otbId && p.otbPortNo === portNo) {
+        return { olt: o, port: p };
+      }
+    }
+  }
+  return null;
+}
+
+export function findOtbPortLink(
+  items: FtthItems,
+  otbId: number | null | undefined,
+  portNo: number | null | undefined
+): { otb: OtbDevice; port: OtbDevice['ports'][number] } | null {
+  if (otbId === null || otbId === undefined || portNo === null || portNo === undefined) {
+    return null;
+  }
+  const otb = (items.otbs || []).find((x) => x.id === otbId);
+  if (!otb) return null;
+  const port = otb.ports.find((p) => p.no === portNo);
+  if (!port) return null;
+  return { otb, port };
+}
+
 export function portUntukCable(
   items: FtthItems,
   cableId: number | null | undefined,
   visited = new Set<number>()
-): { olt: OltDevice; port: OltDevice['ports'][number]; tepat: boolean; viaJoin?: string } | null {
+): {
+  olt: OltDevice;
+  port: OltDevice['ports'][number];
+  tepat: boolean;
+  viaOtb?: string;
+  viaJoin?: string;
+} | null {
   if (cableId === null || cableId === undefined || visited.has(cableId)) return null;
   visited.add(cableId);
   const kb = items.cables.find((c) => c.id === cableId);
@@ -1185,19 +1248,56 @@ export function portUntukCable(
   const f = feederOfCable(items, kb);
   const fid = f ? f.id : null;
 
+  // 1a. Primary path: exact core patched through OTB port -> OLT PON port
+  for (const otb of items.otbs || []) {
+    for (const op of otb.ports || []) {
+      if (op.cableId === cableId) {
+        const src = findOltForOtbPort(items, otb.id, op.no);
+        if (src) {
+          return {
+            olt: src.olt,
+            port: src.port,
+            tepat: true,
+            viaOtb: `${otb.nama} P${op.no}`,
+          };
+        }
+      }
+    }
+  }
+  // 1b. Primary path: feeder-wide OTB port -> OLT PON port
+  for (const otb of items.otbs || []) {
+    for (const op of otb.ports || []) {
+      if (op.feederId !== null && op.feederId === fid && op.cableId === null) {
+        const src = findOltForOtbPort(items, otb.id, op.no);
+        if (src) {
+          return {
+            olt: src.olt,
+            port: src.port,
+            tepat: false,
+            viaOtb: `${otb.nama} P${op.no}`,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Direct legacy path: OLT PON port directly assigned to feeder/core (no OTB)
   for (const o of items.olts || []) {
     for (const p of o.ports || []) {
+      if (p.otbId !== null && p.otbId !== undefined) continue;
       if (p.cableId === cableId) return { olt: o, port: p, tepat: true };
     }
   }
   for (const o of items.olts || []) {
     for (const p of o.ports || []) {
+      if (p.otbId !== null && p.otbId !== undefined) continue;
       if (p.feederId !== null && p.feederId === fid && p.cableId === null) {
         return { olt: o, port: p, tepat: false };
       }
     }
   }
-  // If core sits on a branch feeder with a join box mapping, trace upstream to parent core!
+
+  // 3. Branch feeder via join box mapping -> recurse upstream to parent core
   if (f && f.indukId !== null && Array.isArray(f.peta)) {
     const map = f.peta.find((m) => m.a === cableId);
     if (map) {
@@ -1217,18 +1317,19 @@ export function dayaPangkal(
   const t = portUntukCable(items, cableId);
   if (!t) return { ok: false, nilai: null, sumber: null };
   const ket = t.port.catatan ? ` — ${t.port.catatan}` : '';
+  const otbNote = t.viaOtb ? ` (via ${t.viaOtb})` : '';
   const joinNote = t.viaJoin ? ` (via JB ${t.viaJoin})` : '';
   if (t.tepat) {
     return {
       ok: true,
       nilai: t.port.sfp,
-      sumber: `${t.olt.nama} · PON ${t.port.no}${joinNote}${ket}`,
+      sumber: `${t.olt.nama} · PON ${t.port.no}${otbNote}${joinNote}${ket}`,
     };
   }
   return {
     ok: true,
     nilai: t.port.sfp,
-    sumber: `${t.olt.nama} · PON ${t.port.no} (lewat feeder)${joinNote}${ket}`,
+    sumber: `${t.olt.nama} · PON ${t.port.no}${otbNote} (lewat feeder)${joinNote}${ket}`,
   };
 }
 
@@ -1633,6 +1734,7 @@ export function normalizePayload(raw: unknown): {
     tube: u.tube ?? maxId(items.tubes),
     feeder: u.feeder ?? maxId(items.feeders),
     olt: u.olt ?? maxId(items.olts),
+    otb: u.otb ?? maxId(items.otbs),
   };
 
   ensureFeedersAndMigration(items, counters);

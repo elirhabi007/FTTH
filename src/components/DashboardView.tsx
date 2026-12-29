@@ -43,8 +43,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
 
   const oltCount = items.olts.length;
+  const otbCount = (items.otbs || []).length;
   const oltPortsUsed = items.olts.reduce(
-    (a, o) => a + o.ports.filter((p) => p.feederId !== null).length,
+    (a, o) =>
+      a +
+      o.ports.filter(
+        (p) => (p.otbId !== null && p.otbId !== undefined) || p.feederId !== null
+      ).length,
     0
   );
   const totalJarak = totalNetworkMeters(items);
@@ -76,7 +81,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }
 
   const kpis = [
-    { label: 'OLT aktif', value: oltCount, note: `${oltPortsUsed} port PON terpakai`, tone: '#12A594' },
+    {
+      label: 'OLT · OTB',
+      value: `${oltCount} / ${otbCount}`,
+      note: `${oltPortsUsed} port PON terpakai`,
+      tone: '#12A594',
+    },
     { label: 'Feeder', value: items.feeders.length, note: `${items.tubes.length} tube terpasang`, tone: '#D9455A' },
     { label: 'Core optik', value: nCore, note: `${nPakai} terpakai · ${nCore - nPakai} kosong`, tone: '#2F6BE0' },
     { label: 'ODP / Splitter', value: items.boxes.length, note: totalJarak > 0 ? `${totalJarak.toLocaleString('id-ID')} m total jalur` : 'Jalur belum berjarak', tone: '#E8862B' },

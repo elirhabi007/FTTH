@@ -27,6 +27,7 @@ export function createEmptyState(): { items: FtthItems; counters: IdCounters } {
       baseCableY: 260,
       opt: { ...DEFAULT_OPT },
       olts: [],
+      otbs: [],
       feeders: [],
       skalaJarak: 'padat',
       tampilODP: 'lengkap',
@@ -40,6 +41,7 @@ export function createEmptyState(): { items: FtthItems; counters: IdCounters } {
       tube: 0,
       feeder: 0,
       olt: 0,
+      otb: 0,
     },
   };
 }
@@ -189,7 +191,36 @@ export function createDemoPayload(): ProjectPayload {
   items.boxes.push(odp1, odp2, odp3, odp4);
   items.boxes.forEach((b) => segarkanBox(items, b));
 
-  // OLT Device with assigned PON ports
+  // OTB (Optical Termination Box) connecting OLT -> OTB -> Feeder cores
+  const otb1 = {
+    id: counters.otb++,
+    nama: 'OTB Rak Utama',
+    kapasitas: 12,
+    tipeKonektor: 'SC/APC',
+    lokasi: 'Rak POP Utama Seputih Banyak',
+    ports: Array.from({ length: 12 }, (_, i) => {
+      if (i === 0) {
+        return {
+          no: 1,
+          feederId: f1.id,
+          cableId: 0,
+          catatan: 'Jalur utama ODP-1 s/d ODP-3',
+        };
+      }
+      if (i === 1) {
+        return {
+          no: 2,
+          feederId: f1.id,
+          cableId: 2,
+          catatan: 'Backbone ke JB Cabang Timur',
+        };
+      }
+      return { no: i + 1, feederId: null, cableId: null, catatan: '' };
+    }),
+  };
+  items.otbs.push(otb1);
+
+  // OLT Device patched into OTB Rak Utama ports
   items.olts.push({
     id: counters.olt++,
     nama: 'OLT POP Seputih',
@@ -198,10 +229,42 @@ export function createDemoPayload(): ProjectPayload {
     lokasi: 'POP Utama Seputih Banyak',
     sfpBawaan: 5,
     ports: [
-      { no: 1, feederId: f1.id, cableId: 0, sfp: 5.5, catatan: 'SFP+ Class C+' },
-      { no: 2, feederId: f1.id, cableId: 2, sfp: 5.0, catatan: 'Backbone Cabang Timur' },
-      { no: 3, feederId: null, cableId: null, sfp: 5.0, catatan: '' },
-      { no: 4, feederId: null, cableId: null, sfp: 5.0, catatan: '' },
+      {
+        no: 1,
+        otbId: otb1.id,
+        otbPortNo: 1,
+        feederId: null,
+        cableId: null,
+        sfp: 5.5,
+        catatan: 'SFP+ Class C+',
+      },
+      {
+        no: 2,
+        otbId: otb1.id,
+        otbPortNo: 2,
+        feederId: null,
+        cableId: null,
+        sfp: 5.0,
+        catatan: 'Backbone Cabang Timur',
+      },
+      {
+        no: 3,
+        otbId: null,
+        otbPortNo: null,
+        feederId: null,
+        cableId: null,
+        sfp: 5.0,
+        catatan: '',
+      },
+      {
+        no: 4,
+        otbId: null,
+        otbPortNo: null,
+        feederId: null,
+        cableId: null,
+        sfp: 5.0,
+        catatan: '',
+      },
     ],
   });
 

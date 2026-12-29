@@ -179,4 +179,36 @@ test('normalizePayload migrates legacy gaps array cleanly without crashing on mi
   assert.equal(norm.items.feeders.length, 1);
   assert.equal(norm.items.boxes[1].jarak, 500);
   assert.equal(norm.counters.olt, 0);
+  assert.equal(norm.counters.otb, 0);
+  assert.deepEqual(norm.items.otbs, []);
+});
+
+test('dayaODP traces OLT -> OTB -> Feeder -> ODP and keeps legacy direct fallback', () => {
+  const demo = createDemoPayload();
+  const [odp1, , , odp4] = demo.items.boxes;
+
+  const p1 = dayaODP(demo.items, odp1);
+  assert.equal(p1.ok, true);
+  assert.match(p1.rinci[0].label, /OTB Rak Utama P1/);
+
+  const p4 = dayaODP(demo.items, odp4);
+  assert.equal(p4.ok, true);
+  assert.match(p4.rinci[0].label, /OTB Rak Utama P2/);
+  assert.match(p4.rinci[0].label, /JB Cabang Timur/);
+
+  // Legacy direct OLT->Feeder assignment without OTB still works
+  demo.items.otbs = [];
+  demo.items.olts[0].ports[0] = {
+    no: 1,
+    otbId: null,
+    otbPortNo: null,
+    feederId: demo.items.feeders[0].id,
+    cableId: 0,
+    sfp: 5.5,
+    catatan: 'Direct legacy',
+  };
+  const legacyPower = dayaODP(demo.items, odp1);
+  assert.equal(legacyPower.ok, true);
+  assert.doesNotMatch(legacyPower.rinci[0].label, /OTB/);
+  assert.match(legacyPower.rinci[0].label, /Direct legacy/);
 });
