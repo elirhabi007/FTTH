@@ -1,0 +1,955 @@
+import React, { useEffect, useState } from 'react';
+import { X, Download, Upload, Plus, Trash2 } from 'lucide-react';
+import {
+  FtthItems,
+  OdpBox,
+  OpticalConfig,
+  SavedProject,
+  ToastMessage,
+} from '../types/ftth';
+import {
+  JENIS_RUGI_LABEL,
+  dayaODP,
+  feederById,
+  feederOfTube,
+  fmtDb,
+  generateClosureSvg,
+  getOptConfig,
+  jalurSuplai,
+  jalurTurunan,
+  labelPort,
+  mutuDaya,
+  noODP,
+  rantaiTeks,
+  rasioPortTahap,
+  rugiSplitter,
+  tahapDari,
+  tubeFeeder,
+  tubeOf,
+  warnaPort,
+  warnaRasio,
+} from '../core/ftthLogic';
+import { triggerDownload } from '../core/storage';
+
+/* ==================== MODAL SHELL ==================== */
+
+const ModalShell: React.FC<{
+  title: string;
+  subtitle?: string;
+  maxWidth?: string;
+  headerActions?: React.ReactNode;
+  onClose: () => void;
+  children: React.ReactNode;
+}> = ({ title, subtitle, maxWidth = 'max-w-2xl', headerActions, onClose, children }) => (
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label={title}
+    onClick={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}
+    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4"
+  >
+    <div
+      className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-panel shadow-2xl ${maxWidth}`}
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-line bg-raise px-4 py-3">
+        <div className="min-w-0">
+          <h2 className="truncate font-display text-[16px] font-bold text-txt">{title}</h2>
+          {subtitle && <p className="truncate font-mono text-[10.5px] text-dim">{subtitle}</p>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {headerActions}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Tutup ${title}`}
+            className="grid h-8 w-8 place-items-center rounded-md bg-panel text-muted hover:bg-merah hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+    </div>
+  </div>
+);
+
+/* ==================== PROJECTS MODAL ==================== */
+
+export const ProjectsModal: React.FC<{
+  open: boolean;
+  projects: SavedProject[];
+  activeId: string | null;
+  onClose: () => void;
+  onOpenProject: (p: SavedProject) => void;
+  onDeleteProject: (id: string) => void;
+  onNewProject: () => void;
+  onDownloadJson: () => void;
+  onUploadJson: (content: string, filename: string) => void;
+}> = ({
+  open,
+  projects,
+  activeId,
+  onClose,
+  onOpenProject,
+  onDeleteProject,
+  onNewProject,
+  onDownloadJson,
+  onUploadJson,
+}) => {
+  if (!open) return null;
+
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      onUploadJson(String(reader.result || ''), file.name);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  return (
+    <ModalShell
+      title="Proyek tersimpan"
+      subtitle="Disimpan di browser lokal · dapat diekspor sebagai JSON"
+      onClose={onClose}
+      headerActions={
+        <>
+          <button
+            type="button"
+            onClick={onNewProject}
+            className="flex items-center gap-1 rounded-md bg-hijau px-2.5 py-1.5 text-[11.5px] font-semibold text-[#04150F] hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Proyek baru
+          </button>
+          <button
+            type="button"
+            onClick={onDownloadJson}
+            className="flex items-center gap-1 rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Unduh JSON
+          </button>
+          <label className="flex cursor-pointer items-center gap-1 rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2">
+            <Upload className="h-3.5 w-3.5" />
+            Muat JSON
+            <input type="file" accept=".json" onChange={handleFile} className="hidden" />
+          </label>
+        </>
+      }
+    >
+      <div className="space-y-2 p-4">
+        {projects.length === 0 ? (
+          <p className="py-8 text-center text-[12.5px] text-dim">
+            Belum ada proyek tersimpan. Klik Simpan untuk menyimpan lembar kerja saat ini.
+          </p>
+        ) : (
+          projects.map((p) => (
+            <div
+              key={p.id}
+              className={`flex items-center gap-3 rounded-lg border p-3 ${
+                activeId === p.id ? 'border-biru bg-raise/45' : 'border-line bg-ink'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-semibold text-txt">{p.nama}</div>
+                <div className="mt-0.5 font-mono text-[10px] text-dim">
+                  {p.ringkas} · {p.diubah} · {(p.ukuran / 1024).toFixed(1)} KB
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProject(p)}
+                className="rounded-md bg-raise px-3 py-1.5 text-[11.5px] font-medium text-txt hover:bg-biru hover:text-white"
+              >
+                Buka
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteProject(p.id)}
+                aria-label={`Hapus proyek ${p.nama}`}
+                className="grid h-8 w-8 place-items-center rounded-md bg-raise text-muted hover:bg-merah hover:text-white"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ==================== POWER BUDGET MODAL ==================== */
+
+export const PowerBudgetModal: React.FC<{
+  open: boolean;
+  items: FtthItems;
+  onClose: () => void;
+  onApply: (opt: OpticalConfig) => void;
+  onOpenOdpInfo: (boxId: number) => void;
+}> = ({ open, items, onClose, onApply, onOpenOdpInfo }) => {
+  const [form, setForm] = useState<OpticalConfig>(() => getOptConfig(items));
+
+  useEffect(() => {
+    if (open) setForm(getOptConfig(items));
+  }, [open, items]);
+
+  if (!open) return null;
+
+  const setNum = (k: keyof OpticalConfig, raw: string) => {
+    const v = parseFloat(raw);
+    if (Number.isFinite(v)) setForm((f) => ({ ...f, [k]: v }));
+  };
+
+  return (
+    <ModalShell
+      title="Anggaran daya optik"
+      subtitle="Daya tiap ODP dihitung dari port OLT sampai port keluaran splitter"
+      maxWidth="max-w-3xl"
+      onClose={onClose}
+    >
+      <div className="border-b border-line p-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[
+            { k: 'serat' as const, label: 'Redaman serat (dB/km)', step: 0.01 },
+            { k: 'splice' as const, label: 'Rugi splice (dB)', step: 0.01 },
+            { k: 'konektor' as const, label: 'Rugi konektor (dB)', step: 0.05 },
+            { k: 'konOlt' as const, label: 'Konektor sisi OLT', step: 1 },
+            { k: 'jarakOlt' as const, label: 'Jarak OLT→pangkal (m)', step: 10 },
+            { k: 'cadangan' as const, label: 'Cadangan / margin (dB)', step: 0.5 },
+            { k: 'batasBaik' as const, label: 'Batas baik (dBm)', step: 0.5 },
+            { k: 'batasKritis' as const, label: 'Batas kritis (dBm)', step: 0.5 },
+          ].map((f) => (
+            <label key={f.k} className="block">
+              <span className="mb-1 block text-[10.5px] text-dim">{f.label}</span>
+              <input
+                type="number"
+                step={f.step}
+                value={form[f.k]}
+                onChange={(e) => setNum(f.k, e.target.value)}
+                className="w-full rounded-md border border-line bg-ink px-2.5 py-1.5 font-mono text-[12px] tabular-nums text-txt"
+              />
+            </label>
+          ))}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="max-w-xl text-[11px] leading-relaxed text-dim">
+            Bawaan: serat 0,35 dB/km (1310 nm), splice fusi 0,1 dB, konektor SC-APC 0,5 dB. Daya
+            awal diambil dari port PON pada tampilan Manajemen OLT.
+          </p>
+          <button
+            type="button"
+            onClick={() => onApply(form)}
+            className="whitespace-nowrap rounded-md bg-biru px-4 py-1.5 text-[12px] font-semibold text-white hover:opacity-90"
+          >
+            Terapkan
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto p-4">
+        {items.boxes.length === 0 ? (
+          <p className="py-6 text-center text-[12px] text-dim">Belum ada ODP.</p>
+        ) : (
+          <table className="w-full border-collapse text-left text-[12px]">
+            <thead>
+              <tr className="border-b border-line text-[10.5px] font-medium text-dim">
+                <th className="px-3 py-2">ODP</th>
+                <th className="px-3 py-2 text-right">Jarak</th>
+                <th className="px-3 py-2 text-right">Masuk</th>
+                <th className="px-3 py-2">Daya keluaran</th>
+                <th className="px-3 py-2">Mutu</th>
+                <th className="px-3 py-2 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.boxes.map((b) => {
+                const d = dayaODP(items, b);
+                if (!d.ok) {
+                  return (
+                    <tr key={b.id} className="border-t border-line">
+                      <td className="px-3 py-2.5 font-semibold text-txt">{noODP(items, b)}</td>
+                      <td colSpan={5} className="px-3 py-2.5 text-[11px] text-dim">
+                        {d.alasan}
+                      </td>
+                    </tr>
+                  );
+                }
+                const m = mutuDaya(items, d.dayaMin);
+                const stageMap = new Map<number, { r: number | null; daya: number }>();
+                d.port.forEach((p) => {
+                  if (p.daya !== null && !stageMap.has(p.tahap)) {
+                    stageMap.set(p.tahap, { r: p.r, daya: p.daya });
+                  }
+                });
+                return (
+                  <tr key={b.id} className="border-t border-line hover:bg-raise/30">
+                    <td className="px-3 py-2.5 font-semibold text-txt">{noODP(items, b)}</td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-muted">
+                      {Math.round(d.jarak).toLocaleString('id-ID')} m
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-muted">
+                      {fmtDb(d.dayaMasuk)} dBm
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap gap-2 font-mono text-[11px] tabular-nums">
+                        {[...stageMap.entries()].map(([ti, g]) => (
+                          <span key={ti} className="inline-flex items-center gap-1.5 text-txt">
+                            <span
+                              className="h-2.5 w-2.5 rounded-[2px]"
+                              style={{ backgroundColor: warnaPort(b, ti).isi }}
+                            />
+                            1:{g.r} {fmtDb(g.daya)} dBm
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] font-semibold" style={{ color: m.warnaHex }}>
+                      {m.nama}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onOpenOdpInfo(b.id)}
+                        className="rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-biru hover:text-white"
+                      >
+                        Rincian
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ==================== ODP INFO MODAL ==================== */
+
+export const OdpInfoModal: React.FC<{
+  items: FtthItems;
+  boxId: number | null;
+  onClose: () => void;
+  onSelectBox: (boxId: number) => void;
+  onOpenPowerModal: () => void;
+  onEditCoreNote: (cableId: number) => void;
+  onEditLinkNote: (linkId: number) => void;
+}> = ({
+  items,
+  boxId,
+  onClose,
+  onSelectBox,
+  onOpenPowerModal,
+  onEditCoreNote,
+  onEditLinkNote,
+}) => {
+  const box = boxId !== null ? items.boxes.find((b) => b.id === boxId) : null;
+  if (!box) return null;
+
+  const fd = feederById(items, box.feederId);
+  const dy = dayaODP(items, box);
+  const jalur = jalurSuplai(items, box);
+  const turun = jalurTurunan(items, box);
+  const usedCableIds = [
+    ...new Set(items.connectors.filter((c) => c.boxId === box.id).map((c) => c.cableId)),
+  ];
+  const usedCables = usedCableIds
+    .map((id) => items.cables.find((c) => c.id === id))
+    .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+  return (
+    <ModalShell
+      title={noODP(items, box)}
+      subtitle={`${fd ? `${fd.nama} · ` : ''}${rantaiTeks(box)} · ${box.numOutputs} port${box.alamat ? ` · ${box.alamat}` : ''}`}
+      maxWidth="max-w-2xl"
+      onClose={onClose}
+    >
+      <div className="space-y-5 p-4">
+        {/* Power summary */}
+        {dy.ok ? (
+          <div className="space-y-3 rounded-xl border border-line bg-ink p-4">
+            <div className="flex flex-wrap items-center gap-4">
+              <div>
+                <div className="text-[10.5px] text-dim">Daya masuk ODP</div>
+                <div className="font-mono text-xl font-bold tabular-nums text-txt">
+                  {fmtDb(dy.dayaMasuk)} <span className="text-[11px] font-normal text-muted">dBm</span>
+                </div>
+              </div>
+              {dy.tahapMasuk && (
+                <>
+                  <div className="font-mono text-[11px] text-jingga">
+                    −{rugiSplitter(dy.tahapMasuk).toFixed(1)} dB
+                    <div className="text-[10px] text-dim">splitter 1:{dy.tahapMasuk}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10.5px] text-dim">Daya keluaran terendah</div>
+                    <div
+                      className="font-mono text-xl font-bold tabular-nums"
+                      style={{ color: mutuDaya(items, dy.dayaMin).warnaHex }}
+                    >
+                      {fmtDb(dy.dayaMin)} <span className="text-[11px] font-normal text-muted">dBm</span>
+                    </div>
+                  </div>
+                </>
+              )}
+              <div
+                className="ml-auto rounded-md px-3 py-1 font-mono text-[11px] font-bold text-[#08110C]"
+                style={{ backgroundColor: mutuDaya(items, dy.dayaMin).warnaHex }}
+              >
+                {mutuDaya(items, dy.dayaMin).nama}
+              </div>
+            </div>
+
+            {dy.port.length > 0 && (
+              <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                {dy.port.map((p) => {
+                  const mt = p.daya !== null ? mutuDaya(items, p.daya) : null;
+                  return (
+                    <div
+                      key={p.label}
+                      className="rounded border border-line bg-panel px-2 py-1.5 text-center"
+                    >
+                      <div className="font-mono text-[9.5px] text-dim">{p.label}</div>
+                      <div
+                        className="font-mono text-[11.5px] font-bold tabular-nums"
+                        style={{ color: mt ? mt.warnaHex : undefined }}
+                      >
+                        {p.daya !== null ? fmtDb(p.daya) : '—'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <details className="text-[11.5px]">
+              <summary className="cursor-pointer font-mono text-[10.5px] text-dim hover:text-txt">
+                Rincian perhitungan ({Math.round(dy.jarak).toLocaleString('id-ID')} m · total rugi{' '}
+                {fmtDb(dy.rugiTotal)} dB)
+              </summary>
+              <table className="mt-2 w-full border-collapse">
+                <tbody>
+                  {dy.rinciKeluar.map((r, i) => (
+                    <tr key={i} className="border-t border-line">
+                      <td className="py-1.5 text-muted">{r.label}</td>
+                      <td
+                        className={`py-1.5 text-right font-mono tabular-nums ${
+                          r.nilai >= 0 ? 'text-hijau' : 'text-txt'
+                        }`}
+                      >
+                        {fmtDb(r.nilai)} {r.jenis === 'awal' ? 'dBm' : 'dB'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10.5px] text-muted">
+                {Object.entries(dy.rekap).map(([k, v]) => (
+                  <span key={k}>
+                    {JENIS_RUGI_LABEL[k] || k}: {fmtDb(v)} dB
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPowerModal}
+                className="mt-2 rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-raise2"
+              >
+                Ubah parameter anggaran daya
+              </button>
+            </details>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-line bg-ink p-3.5 text-[12px] text-muted">
+            Daya belum bisa dihitung — {dy.alasan}
+          </div>
+        )}
+
+        {/* Supply chain */}
+        <div>
+          <h3 className="mb-2 text-[11px] font-semibold text-dim">Disuplai dari</h3>
+          {jalur.length === 0 || jalur[0].jenis === 'putus' ? (
+            <p className="text-[12px] text-dim">Port IN belum displice ke core mana pun.</p>
+          ) : (
+            <div className="space-y-2">
+              {jalur.map((step, i) => {
+                if (step.jenis === 'pangkal') {
+                  return (
+                    <div key={i} className="rounded-lg border border-line bg-ink p-3 text-[12px]">
+                      <div className="font-semibold text-txt">
+                        {noODP(items, step.box)} · port IN
+                      </div>
+                      <div className="mt-1 text-muted">
+                        ↑ Langsung dari pangkal {step.feeder?.nama || 'Feeder'} via Core{' '}
+                        {step.kabel.coreId} ({step.kabel.nama})
+                      </div>
+                    </div>
+                  );
+                }
+                if (step.jenis === 'lompat') {
+                  const r = rasioPortTahap(step.asalBox, 'out', step.asalConn.portIdx);
+                  return (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-ink p-3 text-[12px]"
+                    >
+                      <div>
+                        <div className="font-semibold text-txt">
+                          {noODP(items, step.box)} ← {noODP(items, step.asalBox)} (
+                          {labelPort(step.asalBox, 'out', step.asalConn.portIdx)} · 1:{r})
+                        </div>
+                        <div className="mt-0.5 text-muted">
+                          Core {step.kabel.coreId} ({step.kabel.nama})
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectBox(step.asalBox.id)}
+                        className="rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-biru hover:text-white"
+                      >
+                        Buka
+                      </button>
+                    </div>
+                  );
+                }
+                if (step.jenis === 'jumper') {
+                  return (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-ink p-3 text-[12px]"
+                    >
+                      <div>
+                        <div className="font-semibold text-txt">
+                          {noODP(items, step.box)} ←{' '}
+                          {step.asalBox ? noODP(items, step.asalBox) : '?'} (via{' '}
+                          {step.link.nama || 'kabel precon'})
+                        </div>
+                        {step.link.catatan && (
+                          <div className="mt-0.5 text-[11px] text-dim">{step.link.catatan}</div>
+                        )}
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onEditLinkNote(step.link.id)}
+                          className="rounded bg-raise px-2 py-1 text-[11px] text-txt hover:bg-raise2"
+                        >
+                          Edit label
+                        </button>
+                        {step.asalBox && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectBox(step.asalBox!.id)}
+                            className="rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-biru hover:text-white"
+                          >
+                            Buka
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                if (step.jenis === 'buntu') {
+                  return (
+                    <div
+                      key={i}
+                      className="rounded-lg border border-merah/50 bg-ink p-3 text-[12px] text-merah"
+                    >
+                      {step.sebab === 'dipakai-splitter'
+                        ? 'Core ini sudah dipakai splitter lain sebagai core distribusi (potongan mati).'
+                        : 'Ruas core tidak tersambung ke pemasok mana pun.'}
+                    </div>
+                  );
+                }
+                return (
+                  <div key={i} className="rounded-lg border border-merah/50 bg-ink p-3 text-[12px] text-merah">
+                    Jalur berputar kembali ke {noODP(items, step.box)}.
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Downstream */}
+        <div>
+          <h3 className="mb-2 text-[11px] font-semibold text-dim">Menyuplai</h3>
+          {turun.length === 0 ? (
+            <p className="text-[12px] text-dim">Belum ada ODP lain yang disuplai dari sini.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {turun.map((t, i) => {
+                const r = rasioPortTahap(box, 'out', t.dariPort);
+                return (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-line bg-ink px-3 py-2 text-[12px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 rounded-[2px]"
+                        style={{ backgroundColor: warnaRasio(r).isi }}
+                      />
+                      <span className="font-mono text-[11px] text-muted">
+                        {labelPort(box, 'out', t.dariPort)} (1:{r})
+                      </span>
+                      <span className="text-dim">→</span>
+                      <span className="text-muted">
+                        {t.link
+                          ? t.link.nama || 'Precon'
+                          : t.kabel
+                            ? `Core ${t.kabel.coreId} ${t.kabel.nama}`
+                            : '—'}
+                      </span>
+                      <span className="text-dim">→</span>
+                      <span className="font-semibold text-txt">{noODP(items, t.box)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectBox(t.box.id)}
+                      className="rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-biru hover:text-white"
+                    >
+                      Buka
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Used cores */}
+        <div>
+          <h3 className="mb-2 text-[11px] font-semibold text-dim">Core pada ODP ini</h3>
+          {usedCables.length === 0 ? (
+            <p className="text-[12px] text-dim">Belum ada core tersambung.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {usedCables.map((c) => {
+                const t = tubeOf(items, c);
+                const f = feederOfTube(items, t);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-ink px-3 py-2 text-[12px]"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-3 w-3 rounded-[3px] border border-white/25"
+                        style={{ backgroundColor: c.color }}
+                      />
+                      <span className="font-semibold text-txt">
+                        Core {c.coreId} — {c.nama}
+                      </span>
+                      <span className="font-mono text-[10px] text-dim">
+                        {f?.nama || '—'} · {t?.nama || '—'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onEditCoreNote(c.id)}
+                      className="rounded bg-raise px-2.5 py-1 text-[11px] text-txt hover:bg-raise2"
+                    >
+                      {c.catatan ? 'Ubah catatan' : 'Beri catatan'}
+                    </button>
+                    {c.catatan && (
+                      <div className="w-full rounded bg-panel px-2.5 py-1.5 text-[11.5px] text-muted">
+                        {c.catatan}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ==================== JOIN BOX MAPPING MODAL ==================== */
+
+export const JoinBoxModal: React.FC<{
+  items: FtthItems;
+  feederId: number | null;
+  onClose: () => void;
+  onMapCore: (feederId: number, childCoreId: number, parentCoreId: number | null) => void;
+  onStraightMap: (feederId: number) => void;
+}> = ({ items, feederId, onClose, onMapCore, onStraightMap }) => {
+  const f = feederId !== null ? feederById(items, feederId) : null;
+  const induk = f && f.indukId !== null ? feederById(items, f.indukId) : null;
+  if (!f || !induk) return null;
+
+  const coreInduk = items.cables.filter((c) =>
+    tubeFeeder(items, induk.id).some((t) => t.id === c.tubeId)
+  );
+  const coreAnak = items.cables.filter((c) =>
+    tubeFeeder(items, f.id).some((t) => t.id === c.tubeId)
+  );
+
+  return (
+    <ModalShell
+      title={`Pemetaan core — ${induk.nama} → ${f.nama}`}
+      subtitle={`${coreInduk.length} core induk · ${coreAnak.length} core cabang · join di ${Math.round(f.joinJarak || 0).toLocaleString('id-ID')} m`}
+      maxWidth="max-w-xl"
+      onClose={onClose}
+      headerActions={
+        <button
+          type="button"
+          onClick={() => onStraightMap(f.id)}
+          className="rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-biru hover:text-white"
+        >
+          Sambung lurus
+        </button>
+      }
+    >
+      <div className="space-y-2 p-4">
+        {coreAnak.map((ca) => {
+          const chosen = f.peta.find((m) => m.a === ca.id)?.i;
+          return (
+            <div
+              key={ca.id}
+              className="flex items-center gap-3 rounded-lg border border-line bg-ink px-3 py-2"
+            >
+              <span
+                className="h-3 w-3 shrink-0 rounded-[3px] border border-white/25"
+                style={{ backgroundColor: ca.color }}
+              />
+              <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-txt">
+                {ca.coreId}. {ca.nama}
+              </span>
+              <span className="font-mono text-[11px] text-dim">←</span>
+              <select
+                value={chosen ?? ''}
+                aria-label={`Sumber core ${ca.coreId} cabang`}
+                onChange={(e) =>
+                  onMapCore(f.id, ca.id, e.target.value === '' ? null : Number(e.target.value))
+                }
+                className="flex-1 rounded border border-line bg-panel px-2 py-1 text-[11.5px] text-txt"
+              >
+                <option value="">— tidak disambung —</option>
+                {coreInduk.map((ci) => {
+                  const usedElsewhere = f.peta.some((m) => m.i === ci.id && m.a !== ca.id);
+                  if (usedElsewhere) return null;
+                  return (
+                    <option key={ci.id} value={ci.id}>
+                      Core {ci.coreId}. {ci.nama}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          );
+        })}
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ==================== CLOSURE SVG MODAL ==================== */
+
+export const ClosureModal: React.FC<{
+  items: FtthItems;
+  boxId: number | null;
+  onClose: () => void;
+}> = ({ items, boxId, onClose }) => {
+  const box: OdpBox | undefined = boxId !== null ? items.boxes.find((b) => b.id === boxId) : undefined;
+  if (!box) return null;
+
+  const svgStr = generateClosureSvg(items, box);
+
+  const downloadSvg = () => {
+    const file = `${noODP(items, box).replace(/[^\w-]+/g, '_')}_closure.svg`;
+    triggerDownload(file, svgStr, 'image/svg+xml');
+  };
+
+  const downloadPng = () => {
+    const img = new Image();
+    const match = svgStr.match(/viewBox="0 0 (\d+) (\d+)"/);
+    const w = match ? Number(match[1]) : 900;
+    const h = match ? Number(match[2]) : 450;
+    img.onload = () => {
+      const cv = document.createElement('canvas');
+      cv.width = w * 2;
+      cv.height = h * 2;
+      const c2 = cv.getContext('2d');
+      if (!c2) return;
+      c2.fillStyle = '#ffffff';
+      c2.fillRect(0, 0, cv.width, cv.height);
+      c2.drawImage(img, 0, 0, cv.width, cv.height);
+      const a = document.createElement('a');
+      a.download = `${noODP(items, box).replace(/[^\w-]+/g, '_')}_closure.png`;
+      a.href = cv.toDataURL('image/png');
+      a.click();
+    };
+    const encoded = new TextEncoder().encode(svgStr);
+    const bin = Array.from(encoded, (b) => String.fromCharCode(b)).join('');
+    img.src = `data:image/svg+xml;base64,${btoa(bin)}`;
+  };
+
+  return (
+    <ModalShell
+      title={`Diagram closure — ${noODP(items, box)}`}
+      subtitle={`${rantaiTeks(box)} · ${box.numOutputs} port`}
+      maxWidth="max-w-4xl"
+      onClose={onClose}
+      headerActions={
+        <>
+          <button
+            type="button"
+            onClick={downloadSvg}
+            className="rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
+          >
+            Unduh SVG
+          </button>
+          <button
+            type="button"
+            onClick={downloadPng}
+            className="rounded-md bg-biru px-2.5 py-1.5 text-[11.5px] font-semibold text-white hover:opacity-90"
+          >
+            Unduh PNG
+          </button>
+        </>
+      }
+    >
+      <div className="bg-kertas p-4">
+        <img
+          src={`data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`}
+          alt={`Diagram closure ${noODP(items, box)}`}
+          className="h-auto w-full rounded-md border border-line/20 bg-white shadow-sm"
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-[#4A5B6F]">
+          <span>Tahap splitter: {tahapDari(box).map((t, i) => `S${i + 1} 1:${t.r}`).join(' › ')}</span>
+        </div>
+      </div>
+    </ModalShell>
+  );
+};
+
+/* ==================== CUSTOM CONFIRM / PROMPT DIALOG ==================== */
+
+export interface DialogRequest {
+  type: 'confirm' | 'prompt';
+  title: string;
+  message: string;
+  defaultValue?: string;
+  inputType?: 'text' | 'number';
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: (value?: string) => void;
+}
+
+export const AppDialog: React.FC<{
+  dialog: DialogRequest | null;
+  onClose: () => void;
+}> = ({ dialog, onClose }) => {
+  const [val, setVal] = useState('');
+
+  useEffect(() => {
+    if (dialog) setVal(dialog.defaultValue ?? '');
+  }, [dialog]);
+
+  if (!dialog) return null;
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    dialog.onConfirm(dialog.type === 'prompt' ? val : undefined);
+    onClose();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={dialog.title}
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
+    >
+      <form
+        onSubmit={submit}
+        className="w-full max-w-md rounded-xl border border-line2 bg-panel p-5 shadow-2xl"
+      >
+        <h2 className="font-display text-lg font-bold text-txt">{dialog.title}</h2>
+        <p className="mt-1.5 whitespace-pre-line text-[12.5px] leading-relaxed text-muted">
+          {dialog.message}
+        </p>
+        {dialog.type === 'prompt' && (
+          <input
+            type={dialog.inputType || 'text'}
+            autoFocus
+            value={val}
+            onChange={(e) => setVal(e.target.value)}
+            className="mt-3 w-full rounded-md border border-line bg-ink px-3 py-2 text-[13px] text-txt"
+          />
+        )}
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md bg-raise px-3.5 py-2 text-[12px] font-medium text-txt hover:bg-raise2"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            className={`rounded-md px-4 py-2 text-[12px] font-semibold text-white hover:opacity-90 ${
+              dialog.danger ? 'bg-merah' : 'bg-biru'
+            }`}
+          >
+            {dialog.confirmLabel || 'Lanjutkan'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+/* ==================== TOAST NOTIFICATIONS ==================== */
+
+export const ToastContainer: React.FC<{
+  toasts: ToastMessage[];
+  onDismiss: (id: number) => void;
+}> = ({ toasts, onDismiss }) => {
+  if (!toasts.length) return null;
+  return (
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed bottom-10 right-4 z-[110] flex w-full max-w-sm flex-col gap-2"
+    >
+      {toasts.map((t) => {
+        const border =
+          t.tone === 'ok'
+            ? 'border-hijau/60'
+            : t.tone === 'warn'
+              ? 'border-jingga/60'
+              : t.tone === 'err'
+                ? 'border-merah/60'
+                : 'border-biru/60';
+        return (
+          <div
+            key={t.id}
+            className={`pointer-events-auto flex items-start justify-between gap-3 rounded-lg border bg-panel/95 px-3.5 py-2.5 text-[12px] text-txt shadow-lg ${border}`}
+          >
+            <span>{t.text}</span>
+            <button
+              type="button"
+              onClick={() => onDismiss(t.id)}
+              aria-label="Tutup notifikasi"
+              className="text-dim hover:text-txt"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

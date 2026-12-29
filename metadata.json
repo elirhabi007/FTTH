@@ -1,0 +1,6 @@
+{
+  "name": "FTTH Core",
+  "description": "Perancang splice serat optik FTTH dengan manajemen feeder, tube, core, splitter bertingkat, anggaran daya optik, diagram closure, peta lokasi ODP, dan manajemen OLT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
