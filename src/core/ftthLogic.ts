@@ -26,6 +26,9 @@ export const CUT_GAP = 60;
 export const PORT_SIZE = 18;
 export const HEADER_H = 35;
 export const BOX_H = 110;
+export const ODP_CORRIDOR_GAP = 76;
+export const ODP_TOP_PAD = 56;
+export const BAND_BOTTOM_PAD = 34;
 export const MIN_GAP = 34;
 export const SNAP = 5;
 export const CORE_W = 5;
@@ -368,6 +371,8 @@ export function feederLolos(items: FtthItems, f: Feeder | null | undefined): boo
 }
 
 export function boxTampil(items: FtthItems, box: OdpBox): boolean {
+  const f = feederById(items, box.feederId);
+  if (f && f.sembunyi) return false;
   if (items.feederAktif === null || items.feederAktif === undefined) return true;
   if (!items.feeders.some((x) => x.id === items.feederAktif)) return true;
   return box.feederId === items.feederAktif;
@@ -398,12 +403,22 @@ export function corePitch(items: FtthItems): number {
   return 16;
 }
 
+export function feederTopReserve(items: FtthItems, f: Feeder): number {
+  const hasOdps = boxFeeder(items, f.id).length > 0;
+  if (hasOdps) return BOX_H + ODP_CORRIDOR_GAP + ODP_TOP_PAD;
+  if (f.lipat) return 48;
+  const visibleTubes = tubeFeeder(items, f.id).filter((t) => !t.sembunyi);
+  const firstFolded = visibleTubes.length > 0 && visibleTubes[0].lipat;
+  return firstFolded ? 64 : 52;
+}
+
 export function hitungLayout(items: FtthItems): LayoutResult {
   const pitch = corePitch(items);
   const map: Record<number, number | null> = {};
   const lajur: LaneEntry[] = [];
   const pita: RibbonBand[] = [];
   let y = items.baseCableY || 260;
+  let visibleIdx = 0;
 
   for (const f of feederUrut(items)) {
     const tubeF = tubeFeeder(items, f.id);
@@ -416,13 +431,20 @@ export function hitungLayout(items: FtthItems): LayoutResult {
       continue;
     }
 
+    const topReserve = feederTopReserve(items, f);
+    if (visibleIdx === 0) {
+      y = Math.max(items.baseCableY || 260, topReserve + 24);
+    } else {
+      y += BAND_BOTTOM_PAD + topReserve;
+    }
+    visibleIdx += 1;
+
     if (f.lipat) {
       kabelF.forEach((c) => {
         map[c.id] = y;
       });
       lajur.push({ feeder: f, y, lipatFeeder: true });
       pita.push({ feeder: f, atas: y, bawah: y });
-      y += pitch + 16;
       continue;
     }
 
@@ -457,11 +479,9 @@ export function hitungLayout(items: FtthItems): LayoutResult {
         y += 12;
       }
     }
-    const bottom = tubeF.length ? y - 12 : atasPita;
+    const bottom = tubeF.some((t) => !t.sembunyi) ? Math.max(atasPita, y - 12) : atasPita;
     pita.push({ feeder: f, atas: atasPita, bawah: bottom });
-    // Leave generous gap below feeder cores so the next feeder's ODP row fits comfortably
-    const nextFeeders = items.feeders.filter((nf) => nf.id !== f.id && feederLolos(items, nf));
-    y += nextFeeders.length ? 210 : 28;
+    y = bottom;
   }
 
   return { map, lajur, pita, pitch };
@@ -677,7 +697,7 @@ export function relayoutItems(items: FtthItems): LayoutResult {
     const daftar = boxFeeder(items, f.id);
     if (!daftar.length) return;
     const p = pitaMap[f.id];
-    const yBaris = Math.round((p ? p.atas : items.baseCableY || 260) - BOX_H - 72);
+    const yBaris = Math.round((p ? p.atas : items.baseCableY || 260) - BOX_H - ODP_CORRIDOR_GAP);
     let c = xAwalBaris(items, f) + daftar[0].w / 2;
     daftar.forEach((b, i) => {
       if (i > 0) c += gapTampilAntar(items, daftar[i - 1], b);

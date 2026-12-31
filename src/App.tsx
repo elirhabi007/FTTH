@@ -15,6 +15,7 @@ import {
   Zap,
   Sparkles,
   Trash2,
+  MousePointer2,
 } from 'lucide-react';
 import {
   AppView,
@@ -106,7 +107,7 @@ export default function App() {
   const initialProject = useMemo(() => ensureInitialProject(), []);
 
   const [activeView, setActiveView] = useState<AppView>('desain');
-  const [mode, setMode] = useState<ToolMode>('cable');
+  const [mode, setMode] = useState<ToolMode>('select');
   const [coreCount, setCoreCount] = useState(4);
   const [jumperColor, setJumperColor] = useState(JUMPER_COLORS[0].value);
   const [sideOpen, setSideOpen] = useState(
@@ -296,6 +297,7 @@ export default function App() {
         setJoinBoxFeederId(null);
         setClosureBoxId(null);
         setDialog(null);
+        setMode('select');
         if (fokusCore !== null || fokusBox !== null) {
           setFokusCore(null);
           setFokusBox(null);
@@ -318,9 +320,14 @@ export default function App() {
     const b = xDokAkhir(it) + 40;
     const L = hitungLayout(it);
     const ys = Object.values(L.map).filter((v): v is number => v !== null && v !== undefined);
-    const boxTops = it.boxes.filter((bx) => boxTampil(it, bx)).map((bx) => bx.y - 40);
-    const top = Math.min(it.baseY - 40, ...boxTops);
-    const bottom = ys.length ? Math.max(...ys) + 50 : it.baseY + BOX_H + 80;
+    const pitaTops = L.pita.map((p) => p.atas - 60);
+    const pitaBottoms = L.pita.map((p) => p.bawah + 40);
+    const boxTops = it.boxes.filter((bx) => boxTampil(it, bx)).map((bx) => bx.y - 44);
+    const boxBottoms = it.boxes.filter((bx) => boxTampil(it, bx)).map((bx) => bx.y + bx.h + 40);
+    const topCandidates = [...boxTops, ...pitaTops];
+    const bottomCandidates = [...ys.map((v) => v + 44), ...pitaBottoms, ...boxBottoms];
+    const top = topCandidates.length ? Math.min(...topCandidates) : it.baseY - 40;
+    const bottom = bottomCandidates.length ? Math.max(...bottomCandidates) : it.baseY + BOX_H + 80;
     const s = Math.max(
       0.08,
       Math.min((cw - 64) / Math.max(200, b - a), (ch - 104) / Math.max(160, bottom - top), 1.4)
@@ -407,8 +414,12 @@ export default function App() {
       draft.feeders.push(f);
       addTubeHelper(draft, c, coreCount, f.id);
     });
-    setMode('box');
-    notify(`Feeder 1 (${coreCount} core) dipasang. Sekarang klik di kanvas untuk menambah Splitter.`, 'ok');
+    setMode('select');
+    requestAnimationFrame(() => fitAll());
+    notify(
+      `Feeder 1 (${coreCount} core) dipasang. Pilih alat 02 Splitter lalu klik 2× di kanvas untuk menambah ODP.`,
+      'ok'
+    );
   };
 
   const handleAddFeeder = (nCores: number) => {
@@ -434,6 +445,7 @@ export default function App() {
           draft.feeders.push(f);
           addTubeHelper(draft, c, nCores, f.id);
         });
+        requestAnimationFrame(() => fitAll());
         notify(`Feeder "${nama}" ditambahkan (${nCores} core).`, 'ok');
       },
     });
@@ -595,6 +607,7 @@ export default function App() {
                 .filter((x): x is { i: number; a: number } => Boolean(x));
               draft.feederAktif = null;
             });
+            requestAnimationFrame(() => fitAll());
             notify(`Join box "${branchName}" dibuat pada ${dist} m.`, 'ok');
           },
         });
@@ -660,10 +673,24 @@ export default function App() {
         draft.feeders.push(f);
         addTubeHelper(draft, c, coreCount, f.id);
       }
-      const fid =
+      let fid =
         draft.feederAktif !== null && draft.feeders.some((f) => f.id === draft.feederAktif)
           ? draft.feederAktif
           : draft.feeders[0].id;
+      if (draft.feederAktif === null && draft.feeders.length > 1) {
+        const L = hitungLayout(draft);
+        let bestDist = Infinity;
+        for (const p of L.pita) {
+          const bandTop = p.atas - BOX_H - 120;
+          const bandBot = p.bawah + 40;
+          const dist =
+            worldY < bandTop ? bandTop - worldY : worldY > bandBot ? worldY - bandBot : 0;
+          if (dist < bestDist) {
+            bestDist = dist;
+            fid = p.feeder.id;
+          }
+        }
+      }
       const nb: OdpBox = {
         id: c.box++,
         x: 0,
@@ -1141,6 +1168,19 @@ export default function App() {
                 aria-label="Alat desain"
                 className="flex shrink-0 items-center rounded-lg border border-line bg-ink p-0.5"
               >
+                <button
+                  type="button"
+                  onClick={() => setMode('select')}
+                  title="Mode pilih & geser kanvas (Esc)"
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                    mode === 'select'
+                      ? 'bg-biru text-white'
+                      : 'text-muted hover:text-txt'
+                  }`}
+                >
+                  <MousePointer2 className="h-3 w-3" />
+                  Pilih
+                </button>
                 {(
                   [
                     { id: 'cable', no: '01', label: 'Feeder' },
@@ -1152,6 +1192,11 @@ export default function App() {
                     key={tool.id}
                     type="button"
                     onClick={() => setMode(tool.id)}
+                    title={
+                      tool.id === 'box'
+                        ? 'Klik 2× di area kosong untuk memasang ODP'
+                        : undefined
+                    }
                     className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
                       mode === tool.id
                         ? 'bg-biru text-white'
@@ -1368,11 +1413,12 @@ export default function App() {
                   fokusBox={fokusBox}
                   fokusBoxCores={fokusBoxCores}
                   onCloseMobile={() => setSideOpen(false)}
-                  onSelectFeeder={(id) =>
+                  onSelectFeeder={(id) => {
                     commit((d) => {
-                      d.feederAktif = d.feederAktif === id ? null : id;
-                    })
-                  }
+                      d.feederAktif = id === null ? null : d.feederAktif === id ? null : id;
+                    });
+                    requestAnimationFrame(() => fitAll());
+                  }}
                   onToggleAllTubes={(fold) =>
                     commit((d) => {
                       d.tubes.forEach((t) => {

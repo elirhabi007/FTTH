@@ -94,7 +94,7 @@ export const MAP_LAYERS: Record<
 };
 
 export type AppView = 'ringkasan' | 'desain' | 'peta' | 'olt' | 'otb';
-export type ToolMode = 'cable' | 'box' | 'connect';
+export type ToolMode = 'select' | 'cable' | 'box' | 'connect';
 export type DistanceScale = 'padat' | 'nyata' | 'seragam';
 export type BoxDisplay = 'lengkap' | 'ringkas';
 export type MapLayerId = 'hibrida' | 'satelit' | 'jalan';

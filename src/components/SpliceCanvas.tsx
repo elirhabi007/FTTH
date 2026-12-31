@@ -142,6 +142,7 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       targetIdx: number;
     } | null;
     lastMouse: { x: number; y: number };
+    cursorWorld: { x: number; y: number } | null;
     hoveredConnId: number | null;
     hoveredLinkId: number | null;
     hoverBoxHeader: number | null;
@@ -153,6 +154,7 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
     dragStart: null,
     dragBox: null,
     lastMouse: { x: 0, y: 0 },
+    cursorWorld: null,
     hoveredConnId: null,
     hoveredLinkId: null,
     hoverBoxHeader: null,
@@ -417,17 +419,23 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       return;
     }
 
+    if (mode === 'select') {
+      ir.isPanning = true;
+      scheduleDraw();
+      return;
+    }
+
     if (mode === 'cable') {
       if (itemsRef.current.cables.length > 0) {
-        onNotify(
-          'Feeder pertama sudah terpasang. Gunakan tombol "Feeder baru" di panel kiri.',
-          'info'
-        );
+        ir.isPanning = true;
+        scheduleDraw();
         return;
       }
       onPlaceFirstFeeder(w.y);
     } else if (mode === 'box') {
-      onAddBoxAt(w.x, w.y);
+      // Single click/drag pans safely; ODP placement requires double-click on empty canvas.
+      ir.isPanning = true;
+      scheduleDraw();
     } else if (mode === 'connect') {
       if (isRingkas(itemsRef.current)) {
         onNotify('Splicing memerlukan tampilan kotak Lengkap.', 'warn');
@@ -457,6 +465,9 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
           x: w.x,
           y: cableYFromLayout(L, ch.id),
         };
+        scheduleDraw();
+      } else {
+        ir.isPanning = true;
         scheduleDraw();
       }
     }
@@ -495,6 +506,7 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       const dx = e.clientX - ir.lastMouse.x;
       const dy = e.clientY - ir.lastMouse.y;
       ir.lastMouse = { x: e.clientX, y: e.clientY };
+      if (canvasRef.current) canvasRef.current.style.cursor = 'grabbing';
       const v = viewRef.current;
       onViewChange({ ...v, offsetX: v.offsetX + dx, offsetY: v.offsetY + dy });
       return;
@@ -515,9 +527,11 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
     ir.hoverBoxHeader = headerHit(w)?.id ?? null;
     ir.hoverBoxBody = bodyHit(w)?.id ?? null;
     ir.lastMouse = { x: e.clientX, y: e.clientY };
+    const overPeta = petaHit(kk.x, kk.y);
+    ir.cursorWorld = mode === 'box' && !overPeta ? w : null;
 
     if (canvasRef.current) {
-      if (petaHit(kk.x, kk.y)) canvasRef.current.style.cursor = 'pointer';
+      if (overPeta) canvasRef.current.style.cursor = 'pointer';
       else if (spacePressed) canvasRef.current.style.cursor = 'grab';
       else if (ir.hoverBoxBody !== null) canvasRef.current.style.cursor = 'ew-resize';
       else if (
@@ -526,12 +540,20 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
         ir.hoveredLinkId !== null
       ) {
         canvasRef.current.style.cursor = 'pointer';
+      } else if (mode === 'box') {
+        canvasRef.current.style.cursor = 'crosshair';
+      } else if (mode === 'cable') {
+        canvasRef.current.style.cursor =
+          itemsRef.current.cables.length === 0 ? 'crosshair' : 'grab';
+      } else if (mode === 'connect') {
+        canvasRef.current.style.cursor = 'default';
       } else {
-        canvasRef.current.style.cursor = mode === 'box' || mode === 'cable' ? 'crosshair' : 'grab';
+        canvasRef.current.style.cursor = 'grab';
       }
     }
 
     if (
+      mode === 'box' ||
       prevC !== ir.hoveredConnId ||
       prevL !== ir.hoveredLinkId ||
       prevH !== ir.hoverBoxHeader ||
@@ -596,9 +618,17 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const kk = toCanvas(e.clientX, e.clientY);
+    if (petaHit(kk.x, kk.y)) return;
     const w = toWorld(e.clientX, e.clientY);
     const hit = connectorHit(w);
-    if (hit) onFlipConnectorDir(hit.id);
+    if (hit) {
+      onFlipConnectorDir(hit.id);
+      return;
+    }
+    if (mode === 'box' && !headerHit(w) && !bodyHit(w)) {
+      onAddBoxAt(w.x, w.y);
+    }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -1122,12 +1152,14 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
     L.pita.forEach((p) => {
       if (p.feeder.lipat || !feederLolos(items, p.feeder)) return;
       const xm = Math.max(MARGIN_KIRI, xMulaiFeeder(items, p.feeder));
+      const visibleTubes = tubeFeeder(items, p.feeder.id).filter((t) => !t.sembunyi);
+      const firstTubeFolded = visibleTubes.length > 0 && visibleTubes[0].lipat;
       const label = p.feeder.nama.toUpperCase();
       ctx.font = '700 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
       const tw = ctx.measureText(label).width + 12;
       const lx = xm - 10;
-      const ly = p.atas - 27;
+      const ly = firstTubeFolded ? p.atas - 45 : p.atas - 27;
       ctx.fillStyle = 'rgba(244, 247, 246, 0.96)';
       ctx.strokeStyle = '#CBD5E1';
       ctx.lineWidth = 1;
@@ -1152,10 +1184,13 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       const yAtas = pi ? pi.bawah + 8 : p.atas - 48;
       const yBawah = p.atas - 8;
       const hasChildOdp = boxFeeder(items, f.id).length > 0;
+      const visibleTubes = tubeFeeder(items, f.id).filter((t) => !t.sembunyi);
+      const firstTubeFolded = visibleTubes.length > 0 && visibleTubes[0].lipat;
       // Place node cleanly in the open corridor just below branch ODPs (above feeder label),
       // or mid-span when there are no ODPs on the branch yet.
+      const yTarget = firstTubeFolded ? p.atas - 58 : p.atas - 50;
       const yNode = hasChildOdp
-        ? Math.max(yAtas + 14, Math.min(yBawah - 34, p.atas - 48))
+        ? Math.max(yAtas + 14, Math.min(yBawah - 30, yTarget))
         : (yAtas + yBawah) / 2;
 
       const nAnak = items.cables.filter((c) =>
@@ -1235,6 +1270,36 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       ctx.lineTo(wm.x, wm.y);
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+
+    // 10b. Ghost ODP preview in box placement mode (double-click to place)
+    if (
+      mode === 'box' &&
+      ir.cursorWorld &&
+      !ir.isPanning &&
+      !ir.dragBox &&
+      ir.hoverBoxHeader === null &&
+      ir.hoverBoxBody === null
+    ) {
+      const gw = 224;
+      const gh = BOX_H;
+      const gx = ir.cursorWorld.x - gw / 2;
+      const gy = ir.cursorWorld.y - gh / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(47, 107, 224, 0.08)';
+      ctx.strokeStyle = 'rgba(47, 107, 224, 0.65)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.roundRect(gx, gy, gw, gh, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#1B4693';
+      ctx.font = '600 11px Archivo, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Klik 2× untuk pasang ODP', ir.cursorWorld.x, ir.cursorWorld.y + 4);
+      ctx.restore();
     }
 
     ctx.restore();
@@ -1321,6 +1386,7 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       <canvas
         ref={canvasRef}
         data-testid="splice-canvas"
+        data-mode={mode}
         data-odp-count={items.boxes.length}
         data-feeder-count={items.feeders.length}
         data-splice-count={items.connectors.length}
@@ -1328,12 +1394,34 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
+        onMouseLeave={() => {
+          interactionRef.current.cursorWorld = null;
+          interactionRef.current.isPanning = false;
+          interactionRef.current.seretPeta = false;
+          if (interactionRef.current.dragBox) {
+            interactionRef.current.dragBox = null;
+          }
+          if (interactionRef.current.isDraggingSplice) {
+            interactionRef.current.isDraggingSplice = false;
+            interactionRef.current.dragStart = null;
+          }
+          scheduleDraw();
+        }}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}
         className="block h-full w-full select-none"
       />
+
+      {!isEmpty && mode !== 'select' && !(mode === 'cable' && items.cables.length > 0) && (
+        <div className="pointer-events-none absolute left-3 top-3 max-w-[calc(100%-170px)] rounded-md border border-biru/40 bg-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-txt shadow-sm">
+          {mode === 'box'
+            ? 'Mode Tambah ODP · Klik 2× di area kosong untuk memasang · Esc untuk batal'
+            : mode === 'connect'
+              ? 'Mode Splicing · Seret dari core ke port ODP atau antar-port · Esc untuk batal'
+              : 'Mode Feeder · Klik di kanvas untuk memasang feeder pertama · Esc untuk batal'}
+        </div>
+      )}
 
       {isEmpty && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
@@ -1343,9 +1431,10 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
             </h2>
             <p className="mt-2 text-[12.5px] leading-relaxed text-[#4A5B6F]">
               Pilih alat <span className="font-semibold text-[#2F6BE0]">01 Feeder</span> lalu klik
-              di kanvas untuk memasang kabel utama pertama, kemudian tambahkan{' '}
-              <span className="font-semibold text-[#1C2735]">02 Splitter</span> dan sambungkan
-              dengan <span className="font-semibold text-[#1C2735]">03 Splicing</span>.
+              di kanvas untuk memasang kabel utama pertama, kemudian pilih{' '}
+              <span className="font-semibold text-[#1C2735]">02 Splitter</span> (klik 2× untuk
+              memasang ODP) dan sambungkan dengan{' '}
+              <span className="font-semibold text-[#1C2735]">03 Splicing</span>.
             </p>
           </div>
         </div>

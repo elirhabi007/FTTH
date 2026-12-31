@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BOX_H,
+  ODP_TOP_PAD,
+  boxFeeder,
+  boxTampil,
   computeSegments,
   dayaODP,
   findDuplicateCoreIds,
   generateClosureSvg,
   generateKml,
+  hitungLayout,
   normalizePayload,
   portBebas,
   rantaiTeks,
+  relayoutItems,
   totalJoinJarak,
   totalNetworkMeters,
   uraiKoordinat,
@@ -212,3 +218,112 @@ test('dayaODP traces OLT -> OTB -> Feeder -> ODP and keeps legacy direct fallbac
   assert.doesNotMatch(legacyPower.rinci[0].label, /OTB/);
   assert.match(legacyPower.rinci[0].label, /Direct legacy/);
 });
+
+test('hitungLayout and relayoutItems keep all visible feeders separated without vertical overlap in Semua mode', () => {
+  const demo = createDemoPayload();
+  const items = demo.items;
+
+  // Add a 3rd independent root feeder with its own tube, cores, and ODP
+  const f3Id = demo.urut.feeder++;
+  const t3Id = demo.urut.tube++;
+  items.feeders.push({
+    id: f3Id,
+    nama: 'Feeder Selatan',
+    warna: '#0f766e',
+    lipat: false,
+    sembunyi: false,
+    indukId: null,
+    joinJarak: 0,
+    peta: [],
+  });
+  items.tubes.push({
+    id: t3Id,
+    feederId: f3Id,
+    nama: 'Tube 1 (Biru)',
+    warna: '#0000FF',
+    lipat: false,
+    sembunyi: false,
+  });
+  for (let i = 0; i < 4; i++) {
+    items.cables.push({
+      id: demo.urut.cable++,
+      tubeId: t3Id,
+      color: '#0000FF',
+      coreId: i + 1,
+      nama: 'Biru',
+    });
+  }
+  items.boxes.push({
+    id: demo.urut.box++,
+    x: 0,
+    y: 0,
+    w: 224,
+    h: BOX_H,
+    numOutputs: 4,
+    feederId: f3Id,
+    jarak: 0,
+    tahap: [{ r: 4, dari: -1, dariPort: 0 }],
+    nama: 'ODP Selatan 1',
+    alamat: null,
+    koor: null,
+  });
+
+  // Add a 4th feeder (folded, no ODP) between tests
+  const f4Id = demo.urut.feeder++;
+  const t4Id = demo.urut.tube++;
+  items.feeders.push({
+    id: f4Id,
+    nama: 'Feeder Barat',
+    warna: '#d35400',
+    lipat: true,
+    sembunyi: false,
+    indukId: null,
+    joinJarak: 0,
+    peta: [],
+  });
+  items.tubes.push({
+    id: t4Id,
+    feederId: f4Id,
+    nama: 'Tube 1 (Biru)',
+    warna: '#0000FF',
+    lipat: false,
+    sembunyi: false,
+  });
+  items.cables.push({
+    id: demo.urut.cable++,
+    tubeId: t4Id,
+    color: '#0000FF',
+    coreId: 1,
+    nama: 'Biru',
+  });
+
+  // Fold Feeder 1 (which still has 3 ODPs!) and keep feederAktif = null ("Semua")
+  items.feederAktif = null;
+  items.feeders[0].lipat = true;
+  relayoutItems(items);
+  const L = hitungLayout(items);
+
+  assert.equal(L.pita.length, 4);
+  const bands = L.pita.map((p) => {
+    const odps = boxFeeder(items, p.feeder.id);
+    const top = odps.length ? Math.min(...odps.map((b) => b.y)) - ODP_TOP_PAD : p.atas - 48;
+    const bottom = p.bawah + (p.feeder.lipat ? 7 : 4);
+    return { name: p.feeder.nama, top, bottom };
+  });
+
+  for (let i = 1; i < bands.length; i++) {
+    assert.ok(
+      bands[i].top > bands[i - 1].bottom,
+      `Overlap between ${bands[i - 1].name} (bottom=${bands[i - 1].bottom}) and ${bands[i].name} (top=${bands[i].top})`
+    );
+  }
+
+  // Also test hiding a feeder hides its ODPs via boxTampil
+  items.feeders[0].sembunyi = true;
+  const f1Boxes = boxFeeder(items, items.feeders[0].id);
+  assert.ok(f1Boxes.length > 0);
+  f1Boxes.forEach((b) => {
+    assert.equal(boxTampil(items, b), false);
+  });
+});
+
