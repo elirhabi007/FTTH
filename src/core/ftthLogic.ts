@@ -1768,7 +1768,37 @@ export function normalizePayload(raw: unknown): {
   return { items, counters, view };
 }
 
-export function generateClosureSvg(items: FtthItems, box: OdpBox): string {
+export interface ClosureCoreZone {
+  cableId: number;
+  coreId: number;
+  nama: string;
+  color: string;
+  status: 'lewat' | 'dipetik' | 'output' | 'campur';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  svgW: number;
+  svgH: number;
+}
+
+export interface ClosureSvgOptions {
+  activeCableId?: number | null;
+}
+
+export interface ClosureDiagramResult {
+  svg: string;
+  zones: ClosureCoreZone[];
+  width: number;
+  height: number;
+}
+
+export function generateClosureDiagram(
+  items: FtthItems,
+  box: OdpBox,
+  options: ClosureSvgOptions = {}
+): ClosureDiagramResult {
+  const activeCableId = options.activeCableId ?? null;
   const dipakai = items.connectors.filter((c) => c.boxId === box.id);
   let tubeId: number | null = null;
   for (const c of dipakai) {
@@ -1784,9 +1814,14 @@ export function generateClosureSvg(items: FtthItems, box: OdpBox): string {
     else if (items.tubes.length) tubeId = items.tubes[0].id;
   }
   const tube = items.tubes.find((t) => t.id === tubeId) || null;
+  const feeder =
+    (tube ? feederById(items, tube.feederId) : null) ||
+    (box.feederId !== null ? feederById(items, box.feederId) : null);
   const cores = items.cables.filter((c) => c.tubeId === tubeId);
   const sisiDari = (c: SpliceConnector) => ((c.dir || 'right') === 'left' ? 'kiri' : 'kanan');
   const bebas = portBebas(box);
+  const T = tahapDari(box);
+  const dy = dayaODP(items, box);
 
   const baris = cores.map((cb) => {
     const cs = dipakai.filter((c) => c.cableId === cb.id);
@@ -1808,172 +1843,853 @@ export function generateClosureSvg(items: FtthItems, box: OdpBox): string {
     };
   });
 
-  const n = baris.length || 6;
-  const W = 900;
-  const PITCH = 26;
-  const TINGGI_TAHAP = 46;
-  const T = tahapDari(box);
-  const ruangAtas = (T.length - 1) * TINGGI_TAHAP;
-  const trayH = n * PITCH + 24;
-  const H = 216 + trayH + ruangAtas;
+  const hasActive =
+    activeCableId !== null && baris.some((b) => b.core.id === activeCableId);
+  const rowOpacity = (cableId: number) =>
+    hasActive && cableId !== activeCableId ? 0.25 : 1;
 
-  const feedY = H - 46;
-  const bendL = 150;
-  const bendR = W - 150;
-  const trayX1 = 250;
-  const trayX2 = W - 250;
-  const trayY = 132 + ruangAtas;
-  const colL = trayX1 + 46;
-  const colR = trayX2 - 46;
-  const rowY = (i: number) => trayY + 22 + i * PITCH;
-  const warnaTube = tube ? tube.warna : '#0000FF';
+  const n = Math.max(baris.length, 1);
+  const W = 1080;
+
+  // Top 4 KPI summary cards
+  const kpiY = 18;
+  const kpiH = 54;
+
+  // Outer housing enclosure
+  const encX1 = 138;
+  const encX2 = W - 138;
+  const encY = kpiY + kpiH + 22;
+
+  // Splitter cassette bay (KASET SPLITTER / TRAY 01)
+  const bayX1 = encX1 + 22;
+  const bayX2 = encX2 - 22;
+  const bayY = encY + 26;
+  const bayH = 166;
+
+  // Splice tray cassette below splitter bay — dynamic channel height prevents overlapping return cables & SC/APC pills
+  const totalPetik = baris.filter((b) => b.petik).length;
+  const totalOut = baris.reduce((s, b) => s + b.keluar.length, 0);
+  const OUT_LANE_PITCH = 22; // 13px SC/APC pill + 9px clear air between adjacent lanes
+  const channelGap = totalOut <= 1 ? 44 : 26 + totalOut * OUT_LANE_PITCH;
+
+  const PITCH = n <= 6 ? 28 : n <= 8 ? 24 : 20;
+  const trayHeaderH = 28;
+  const trayPadY = 16;
+  const trayX1 = encX1 + 84;
+  const trayX2 = encX2 - 84;
+  const trayY = bayY + bayH + channelGap;
+  const trayH = trayHeaderH + n * PITCH + trayPadY * 2;
+  const trayMidY = trayY + trayHeaderH + (n * PITCH + trayPadY * 2) / 2;
+
+  const encH = trayY + trayH + 22 - encY;
+  const footerY = encY + encH + 14;
+  const footerH = 34;
+  const H = footerY + footerH + 16;
+
+  const colL = trayX1 + 30;
+  const colR = trayX2 - 30;
+  const sleeveW = 28;
+  const sleeveH = n <= 8 ? 19 : 16;
+  const sleeveHalf = sleeveW / 2;
+  const rowY = (i: number) => trayY + trayHeaderH + trayPadY + i * PITCH + PITCH / 2;
+
+  const warnaFeeder = feeder ? feeder.warna : '#DC2626';
+  const isWhiteHex = (hex: string) =>
+    hex.toLowerCase() === '#c9c9c9' || hex.toLowerCase() === '#ffffff' || hex.toLowerCase() === '#f1f5f9';
+  const readableDark = (hex: string) => (isWhiteHex(hex) ? '#E2E8F0' : hex);
+
+  const SANS = `system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif`;
   const esc = (t: string | number | null | undefined) =>
-    String(t ?? '').replace(/[<>&]/g, (m) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[m] || m));
+    String(t ?? '').replace(/[<>&"']/g, (m) =>
+      ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[m] || m)
+    );
 
-  let g = `<rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>`;
-  const lapisanLabel: string[] = [];
-  const plat = (
+  // Format tube index number for tray label
+  const tubeIdx = feeder
+    ? Math.max(1, tubeFeeder(items, feeder.id).findIndex((t) => t.id === tubeId) + 1)
+    : 1;
+  const trayTag = `TRAY ${String(tubeIdx).padStart(2, '0')}`;
+
+  // Power & loss calculations
+  const powerOk = dy.ok;
+  const txPower = powerOk && dy.rinci.length ? dy.rinci[0].nilai : null;
+  const powerRangeTxt = powerOk
+    ? dy.dayaMin !== dy.dayaMaks
+      ? `${fmtDb(dy.dayaMaks)} s/d ${fmtDb(dy.dayaMin)} dBm`
+      : `${fmtDb(dy.dayaKeluar)} dBm`
+    : 'Belum tersambung';
+  const powerTone = powerOk ? mutuDaya(items, dy.dayaMin) : null;
+  const powerAccent =
+    !powerTone ? '#64748B' : powerTone.tone === 'hijau' ? '#10B981' : powerTone.tone === 'jingga' ? '#F59E0B' : '#F43F5E';
+  const powerTextCol =
+    !powerTone ? '#94A3B8' : powerTone.tone === 'hijau' ? '#34D399' : powerTone.tone === 'jingga' ? '#FBBF24' : '#FB7185';
+
+  let lossRangeTxt = '—';
+  if (powerOk && txPower !== null) {
+    const lossBest = txPower - dy.dayaMaks;
+    const lossWorst = txPower - dy.dayaMin;
+    const fmtL = (v: number) => `−${Math.abs(v).toFixed(2)}`;
+    lossRangeTxt =
+      dy.dayaMin !== dy.dayaMaks
+        ? `${fmtL(lossBest)} s/d ${fmtL(lossWorst)} dB`
+        : `${fmtL(lossWorst)} dB`;
+  }
+
+  // Stage label e.g. "1:2 (S1) > 1:4 (S2) · 5 Drop Ports"
+  const splitterSummary =
+    T.map((t, i) => `1:${t.r} (S${i + 1})`).join(' > ') +
+    ` · ${box.numOutputs} Drop Port${box.numOutputs > 1 ? 's' : ''}`;
+
+  const nLewat = baris.filter((b) => b.lewat).length;
+  const nPetik = baris.filter((b) => b.petik).length;
+  const nCascaded = Math.max(0, T.length - 1);
+  const petikRows = baris.filter((b) => b.petik);
+  const petikCores = petikRows.map((b) => String(b.core.coreId).padStart(2, '0'));
+  const firstPetikCore = petikRows.length
+    ? `Core ${String(petikRows[0].core.coreId).padStart(2, '0')} (${petikRows[0].core.nama})`
+    : null;
+
+  const defs = `
+    <defs>
+      <pattern id="bpMinor" width="20" height="20" patternUnits="userSpaceOnUse">
+        <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="0.6"/>
+      </pattern>
+      <pattern id="bpMajor" width="100" height="100" patternUnits="userSpaceOnUse">
+        <rect width="100" height="100" fill="url(#bpMinor)"/>
+        <path d="M 100 0 L 0 0 0 100" fill="none" stroke="#94A3B8" stroke-opacity="0.11" stroke-width="0.8"/>
+      </pattern>
+      <radialGradient id="bgVignette" cx="50%" cy="46%" r="68%">
+        <stop offset="0%" stop-color="#182334"/>
+        <stop offset="100%" stop-color="#0E1522"/>
+      </radialGradient>
+      <linearGradient id="glandGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#64748B"/>
+        <stop offset="35%" stop-color="#334155"/>
+        <stop offset="70%" stop-color="#1E293B"/>
+        <stop offset="100%" stop-color="#475569"/>
+      </linearGradient>
+      <linearGradient id="arrowFadeL" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#475569" stop-opacity="0.15"/>
+        <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.9"/>
+      </linearGradient>
+      <linearGradient id="arrowFadeR" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.9"/>
+        <stop offset="100%" stop-color="#475569" stop-opacity="0.15"/>
+      </linearGradient>
+      <linearGradient id="trayHeaderGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#263B59"/>
+        <stop offset="100%" stop-color="#1C2C44"/>
+      </linearGradient>
+      <linearGradient id="plcTeal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#0F766E"/>
+        <stop offset="100%" stop-color="#10B981"/>
+      </linearGradient>
+      <linearGradient id="plcBlue" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#1D4ED8"/>
+        <stop offset="100%" stop-color="#3B82F6"/>
+      </linearGradient>
+      <linearGradient id="plcPurple" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#6D28D9"/>
+        <stop offset="100%" stop-color="#8B5CF6"/>
+      </linearGradient>
+      <linearGradient id="plcAmber" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#B45309"/>
+        <stop offset="100%" stop-color="#F59E0B"/>
+      </linearGradient>
+      <filter id="glowTeal" x="-25%" y="-25%" width="150%" height="150%">
+        <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#10B981" flood-opacity="0.28"/>
+      </filter>
+      <filter id="glowBlue" x="-25%" y="-25%" width="150%" height="150%">
+        <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#3B82F6" flood-opacity="0.32"/>
+      </filter>
+      <filter id="cardDrop" x="-8%" y="-8%" width="116%" height="124%">
+        <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#020617" flood-opacity="0.4"/>
+      </filter>
+    </defs>`;
+
+  let g = '';
+  const overlayLayer: string[] = [];
+
+  const drawArrowHead = (
     x: number,
     y: number,
-    txt: string,
-    o: { uk?: number; tebal?: boolean; anc?: string; warna?: string } = {}
+    dir: 'right' | 'left' | 'down' | 'up',
+    color: string,
+    size = 4.2,
+    opacity = 1
   ) => {
-    const uk = o.uk || 9;
-    const tebal = o.tebal ? 'font-weight="bold" ' : '';
-    const lebar = String(txt).length * uk * 0.58 + 7;
-    const anc = o.anc || 'start';
-    const kx = anc === 'end' ? x - lebar + 3.5 : anc === 'middle' ? x - lebar / 2 : x - 3.5;
-    lapisanLabel.push(
-      `<rect x="${kx}" y="${y - uk + 0.5}" width="${lebar}" height="${uk + 4}" rx="2.5" fill="#ffffff" fill-opacity=".95"/>` +
-        `<text x="${x}" y="${y}" text-anchor="${anc}" font-family="Arial, sans-serif" font-size="${uk}" ${tebal}fill="${o.warna || '#333'}">${txt}</text>`
-    );
+    const pts =
+      dir === 'right'
+        ? `${x - size},${y - size * 0.72} ${x},${y} ${x - size},${y + size * 0.72}`
+        : dir === 'left'
+        ? `${x + size},${y - size * 0.72} ${x},${y} ${x + size},${y + size * 0.72}`
+        : dir === 'down'
+        ? `${x - size * 0.72},${y - size} ${x},${y} ${x + size * 0.72},${y - size}`
+        : `${x - size * 0.72},${y + size} ${x},${y} ${x + size * 0.72},${y + size}`;
+    const opAttr = opacity < 1 ? ` opacity="${opacity}"` : '';
+    return `<polygon points="${pts}" fill="${color}"${opAttr}/>`;
   };
 
-  g += `<text x="60" y="34" font-family="Arial, sans-serif" font-size="17" font-weight="bold" fill="#111">${esc(noODP(items, box))}</text>`;
-  if (box.alamat) {
-    g += `<text x="60" y="55" font-family="Arial, sans-serif" font-size="12.5" fill="#333">${esc(box.alamat)}</text>`;
-  }
-  if (box.koor) {
-    const parsed = uraiKoordinat(box.koor);
-    if (parsed.ok && parsed.nilai) {
-      const [la, ln] = parsed.nilai.split(',');
-      g += `<text x="60" y="74" font-family="monospace" font-size="11.5" fill="#555">${esc(la.trim())}, ${esc(ln.trim())}</text>`;
+  // Dark blueprint background & subtle grid
+  g += `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#bgVignette)"/>`;
+  g += `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#bpMajor)"/>`;
+
+  // 1. Four top KPI cards with crisp left colored accent stripes
+  const drawKpiCard = (
+    x: number,
+    w: number,
+    label: string,
+    value: string,
+    accent: string,
+    valColor = '#F1F5F9'
+  ) => {
+    const clipId = `kpiClip_${Math.round(x)}`;
+    g += `<clipPath id="${clipId}"><rect x="${x}" y="${kpiY}" width="${w}" height="${kpiH}" rx="7"/></clipPath>`;
+    g += `<rect x="${x}" y="${kpiY}" width="${w}" height="${kpiH}" rx="7" fill="#182233" fill-opacity="0.92" stroke="#2D3B52" stroke-width="1"/>`;
+    g += `<g clip-path="url(#${clipId})"><rect x="${x}" y="${kpiY}" width="3.5" height="${kpiH}" fill="${accent}"/></g>`;
+    g += `<text x="${x + 15}" y="${kpiY + 20}" font-family="${SANS}" font-size="8" font-weight="600" letter-spacing="0.7" fill="#94A3B8">${esc(
+      label
+    )}</text>`;
+    g += `<text x="${x + 15}" y="${kpiY + 39}" font-family="${SANS}" font-size="11.8" font-weight="600" fill="${valColor}">${esc(
+      value
+    )}</text>`;
+  };
+
+  const kpiGap = 14;
+  const kpiWidths = [242, 290, 240, 218]; // sums to 990 + 42 = 1032 (24..1056)
+  let kx = 24;
+  drawKpiCard(
+    kx,
+    kpiWidths[0],
+    feeder ? feeder.nama.toUpperCase().slice(0, 24) : 'FEEDER UTAMA',
+    tube ? `${tube.nama} · ${n} Core` : `${n} Core`,
+    '#3B82F6'
+  );
+  kx += kpiWidths[0] + kpiGap;
+  drawKpiCard(kx, kpiWidths[1], 'SPLITTER', splitterSummary, '#38BDF8');
+  kx += kpiWidths[1] + kpiGap;
+  drawKpiCard(kx, kpiWidths[2], 'EST. DAYA KELUAR', powerRangeTxt, powerAccent, powerTextCol);
+  kx += kpiWidths[2] + kpiGap;
+  drawKpiCard(kx, kpiWidths[3], 'EST. LOSS TOTAL', lossRangeTxt, '#F43F5E', '#FB7185');
+
+  // 2. Outer Housing Closure frame
+  g += `<rect x="${encX1}" y="${encY}" width="${encX2 - encX1}" height="${encH}" rx="12" fill="#131C2B" fill-opacity="0.78" stroke="#3B4D67" stroke-width="1.2" filter="url(#cardDrop)"/>`;
+  g += `<text x="${encX1 + 18}" y="${encY + 17}" font-family="${SANS}" font-size="8.2" font-weight="600" letter-spacing="0.8" fill="#94A3B8">HOUSING CLOSURE (ODP CLOSURE)</text>`;
+
+  // 3. Upper Splitter Cassette Bay (KASET SPLITTER / TRAY 01)
+  g += `<rect x="${bayX1}" y="${bayY}" width="${bayX2 - bayX1}" height="${bayH}" rx="8" fill="#182233" fill-opacity="0.75" stroke="#2F4059" stroke-width="1"/>`;
+  g += `<text x="${bayX1 + 16}" y="${bayY + 17}" font-family="${SANS}" font-size="7.6" font-weight="600" letter-spacing="0.7" fill="#94A3B8">KASET SPLITTER / ${trayTag}</text>`;
+
+  const modCy = bayY + 86;
+
+  // Stage geometry matching the user's exact 440x310 splitter SVG coordinates
+  // Local span: left SC/APC port edge x=28, body x=64..376 (center 220), right port edge x=412, center y=155
+  const SPLIT_PORT_L = 28;
+  const SPLIT_PORT_R = 412;
+  const SPLIT_SPAN_X = SPLIT_PORT_R - SPLIT_PORT_L; // 384
+  const SPLIT_CY = 155;
+
+  const getRightPortLocalCenters = (r: number): Array<{ y: number; h: number }> => {
+    if (r <= 1) return [{ y: 155, h: 36 }];
+    if (r === 2) {
+      // Exact connector positions from user SVG: y=49..85 (cy=67) and y=225..261 (cy=243)
+      return [
+        { y: 67, h: 36 },
+        { y: 243, h: 36 },
+      ];
     }
+    const count = Math.min(8, r);
+    const h = count <= 4 ? 30 : Math.max(18, Math.floor(216 / count) - 4);
+    const topY = count <= 4 ? 58 : 42;
+    const botY = count <= 4 ? 252 : 268;
+    const out: Array<{ y: number; h: number }> = [];
+    for (let k = 0; k < count; k++) {
+      out.push({ y: topY + (k / (count - 1)) * (botY - topY), h });
+    }
+    return out;
+  };
+
+  const nStages = Math.max(1, T.length);
+  const stageLeftBound = colL + 18; // clears blue vertical tap riser rising at colL
+  const stageRightBound = bayX2 - 36;
+  const availW = stageRightBound - stageLeftBound;
+  const minGap = nStages > 1 ? (nStages === 2 ? 176 : 96) : 0;
+  const maxScaleByWidth = (availW - (nStages - 1) * minGap) / (nStages * SPLIT_SPAN_X);
+  const splitScale =
+    nStages === 1
+      ? Math.min(0.42, Math.max(0.28, maxScaleByWidth))
+      : nStages === 2
+      ? Math.min(0.38, Math.max(0.26, maxScaleByWidth))
+      : Math.min(0.32, Math.max(0.24, maxScaleByWidth));
+  const unitW = SPLIT_SPAN_X * splitScale;
+  const stageGap =
+    nStages > 1
+      ? Math.min(184, Math.max(64, nStages === 2 ? 176 : (availW - nStages * unitW) / (nStages - 1)))
+      : 0;
+  const totalStagesW = unitW * nStages + stageGap * (nStages - 1);
+  const bayMidX = (bayX1 + bayX2) / 2;
+  const stagesStartX = Math.max(
+    stageLeftBound,
+    Math.min(stageRightBound - totalStagesW, bayMidX - totalStagesW / 2)
+  );
+
+  const stagePos = T.map((t, i) => {
+    const xIn = stagesStartX + i * (unitW + stageGap);
+    const xOut = xIn + unitW;
+    const tx = xIn - SPLIT_PORT_L * splitScale;
+    const ty = modCy - SPLIT_CY * splitScale;
+    const outPorts = getRightPortLocalCenters(t.r).map((p) => ty + p.y * splitScale);
+    return {
+      xIn,
+      xOut,
+      tx,
+      ty,
+      y: modCy,
+      scale: splitScale,
+      outPorts,
+    };
+  });
+
+  // Compute port-out Y anchor for cascade/pass-through links from each stage
+  const getStagePortY = (stageIdx: number, portIdx: number) => {
+    const sp = stagePos[stageIdx];
+    if (!sp) return modCy;
+    if (sp.outPorts[portIdx] !== undefined) return sp.outPorts[portIdx];
+    return sp.outPorts[sp.outPorts.length - 1] ?? modCy;
+  };
+
+  // Draw dashed orthogonal cascade links directly from source SC/APC output port into next stage SC/APC input port
+  T.forEach((t, i) => {
+    if (t.dari >= 0 && stagePos[t.dari]) {
+      const src = stagePos[t.dari];
+      const dst = stagePos[i];
+      const yCascade = getStagePortY(t.dari, t.dariPort);
+      const loss = RUGI_SPLITTER[t.r] ?? 0;
+      const dropXRef = src.xOut + Math.min(82, Math.max(46, (dst.xIn - src.xOut) * 0.5));
+      const elbowX = Math.min(dst.xIn - 22, dropXRef + 18);
+      const labelMidX = (elbowX + dst.xIn) / 2;
+
+      const cascadePath =
+        Math.abs(yCascade - dst.y) > 2
+          ? `M ${src.xOut} ${yCascade} H ${elbowX} V ${dst.y} H ${dst.xIn - 4}`
+          : `M ${src.xOut} ${yCascade} H ${dst.xIn - 4}`;
+
+      g += `<path d="${cascadePath}" stroke="#64748B" stroke-width="1.25" stroke-dasharray="3.5 3" fill="none" stroke-linejoin="round"/>`;
+      g += drawArrowHead(dst.xIn - 1, dst.y, 'right', '#94A3B8', 3.9);
+      g += `<text x="${src.xOut + 6}" y="${yCascade - 5}" font-family="${SANS}" font-size="6.8" font-weight="500" fill="#94A3B8">OUT ${
+        t.dariPort + 1
+      }: Cascade</text>`;
+      g += `<text x="${labelMidX}" y="${dst.y - 8}" text-anchor="middle" font-family="${SANS}" font-size="7" font-weight="600" fill="#CBD5E1">S${
+        t.dari + 1
+      }-${t.dariPort + 1}</text>`;
+      g += `<text x="${labelMidX}" y="${dst.y + 12}" text-anchor="middle" font-family="${SANS}" font-size="6.6" font-weight="400" fill="#64748B">(−${loss.toFixed(
+        1
+      )} dB loss)</text>`;
+    }
+  });
+
+  // Render exact user-provided splitter design: green SC/APC connectors + rounded trapezoid (#263849 / #5e7184) + loss badge
+  T.forEach((t, i) => {
+    const pos = stagePos[i];
+    const loss = RUGI_SPLITTER[t.r] ?? 0;
+    const rightPorts = getRightPortLocalCenters(t.r);
+
+    let inTxt = 'In: Belum tersambung';
+    if (t.dari === -1) {
+      inTxt = firstPetikCore ? `In: ${firstPetikCore}` : 'In: Feeder Utama';
+    } else {
+      inTxt = `In: from S${t.dari + 1} OUT ${t.dariPort + 1}`;
+    }
+    if (inTxt.length > 26) inTxt = inTxt.slice(0, 25) + '…';
+
+    let sp = `<g transform="translate(${pos.tx.toFixed(2)}, ${pos.ty.toFixed(2)}) scale(${pos.scale.toFixed(4)})" filter="url(#cardDrop)">`;
+    // Konektor SC/APC Hijau - Input (Kiri)
+    sp += `<g>`;
+    sp += `<rect x="28" y="137" width="38" height="36" rx="2" fill="#2ebd6b" stroke="#162230" stroke-width="2"/>`;
+    sp += `<rect x="52" y="137" width="6" height="36" fill="#1e8e4e"/>`;
+    sp += `</g>`;
+
+    // Konektor SC/APC Hijau - Output (Kanan)
+    rightPorts.forEach((p) => {
+      const py = p.y - p.h / 2;
+      sp += `<g>`;
+      sp += `<rect x="374" y="${py.toFixed(1)}" width="38" height="${p.h}" rx="2" fill="#2ebd6b" stroke="#162230" stroke-width="2"/>`;
+      sp += `<rect x="398" y="${py.toFixed(1)}" width="6" height="${p.h}" fill="#1e8e4e"/>`;
+      sp += `</g>`;
+    });
+
+    // Bodi Splitter Trapesium Sudut Membulat
+    sp += `<path d="M 82 78 L 354 20 Q 376 16 376 38 L 376 272 Q 376 294 354 290 L 82 232 Q 64 228 64 210 L 64 100 Q 64 82 82 78 Z" fill="#263849" stroke="#5e7184" stroke-width="4.5" stroke-linejoin="round"/>`;
+
+    // Judul Utama
+    sp += `<text x="220" y="112" text-anchor="middle" font-family="${SANS}" fill="#f8fafc" font-size="25" font-weight="700" letter-spacing="0.01em">S${
+      i + 1
+    } — SPLITTER 1:${t.r}</text>`;
+
+    // Subjudul Tipe
+    sp += `<text x="220" y="142" text-anchor="middle" font-family="${SANS}" fill="#e2e8f0" font-size="20" font-weight="400">(PLC / Balanced)</text>`;
+
+    // Badge Loss
+    sp += `<rect x="138" y="160" width="164" height="36" rx="6" fill="#3e5163"/>`;
+    sp += `<text x="220" y="184" text-anchor="middle" font-family="${SANS}" fill="#e2e8f0" font-size="18.5" font-weight="500">Loss: -${loss.toFixed(
+      1
+    )} dB</text>`;
+
+    // Keterangan Input
+    sp += `<text x="220" y="224" text-anchor="middle" font-family="${SANS}" fill="#cbd5e1" font-size="18" font-weight="400">${esc(
+      inTxt
+    )}</text>`;
+    sp += `</g>`;
+    g += sp;
+  });
+
+  // 4. Lower Splice Tray Cassette (TUBE X (COLOR) — N CORE CASING / SPLICE TRAY)
+  g += `<rect x="${trayX1}" y="${trayY}" width="${trayX2 - trayX1}" height="${trayH}" rx="8" fill="#162030" stroke="#3B4C66" stroke-width="1.1" filter="url(#cardDrop)"/>`;
+  g += `<path d="M ${trayX1} ${trayY + 8} Q ${trayX1} ${trayY} ${trayX1 + 8} ${trayY} H ${
+    trayX2 - 8
+  } Q ${trayX2} ${trayY} ${trayX2} ${trayY + 8} V ${trayY + trayHeaderH} H ${trayX1} Z" fill="url(#trayHeaderGrad)"/>`;
+  g += `<line x1="${trayX1}" y1="${trayY + trayHeaderH}" x2="${trayX2}" y2="${trayY + trayHeaderH}" stroke="#334A6B" stroke-width="0.9"/>`;
+
+  const trayHeading = `${(tube ? tube.nama : 'Tube 1').toUpperCase()} — ${n} CORE CASING / SPLICE TRAY`;
+  g += `<text x="${(trayX1 + trayX2) / 2}" y="${trayY + 17.5}" text-anchor="middle" font-family="${SANS}" font-size="8.8" font-weight="600" letter-spacing="0.5" fill="#E2E8F0">${esc(
+    trayHeading
+  )}</text>`;
+
+  // 5. Left & right UPSTREAM / DOWNSTREAM directional arrows + threaded gland boots + multi-color fan-outs
+  const drawTrunkSide = (side: 'left' | 'right') => {
+    const isL = side === 'left';
+    const xGland = isL ? encX1 - 12 : encX2 - 12;
+    const tx = isL ? 78 : W - 78;
+
+    // Role labels
+    g += `<text x="${tx}" y="${trayMidY - 22}" text-anchor="middle" font-family="${SANS}" font-size="9.5" font-weight="600" letter-spacing="0.5" fill="#F1F5F9">${
+      isL ? 'FROM OLT' : 'TO NEXT CLOSURE'
+    }</text>`;
+    g += `<text x="${tx}" y="${trayMidY - 10}" text-anchor="middle" font-family="${SANS}" font-size="7.4" font-weight="500" letter-spacing="0.6" fill="#94A3B8">${
+      isL ? 'UPSTREAM' : 'DOWNSTREAM'
+    }</text>`;
+
+    // Sleek broad directional flow arrow into / out of gland
+    if (isL) {
+      g += `<polygon points="18,${trayMidY - 3} ${encX1 - 24},${trayMidY - 3} ${encX1 - 24},${
+        trayMidY - 8
+      } ${encX1 - 14},${trayMidY} ${encX1 - 24},${trayMidY + 8} ${encX1 - 24},${trayMidY + 3} 18,${
+        trayMidY + 3
+      }" fill="url(#arrowFadeL)"/>`;
+    } else {
+      g += `<polygon points="${encX2 + 16},${trayMidY - 3} ${W - 28},${trayMidY - 3} ${W - 28},${
+        trayMidY - 8
+      } ${W - 18},${trayMidY} ${W - 28},${trayMidY + 8} ${W - 28},${trayMidY + 3} ${encX2 + 16},${
+        trayMidY + 3
+      }" fill="url(#arrowFadeR)"/>`;
+    }
+    g += `<text x="${tx}" y="${trayMidY + 24}" text-anchor="middle" font-family="${SANS}" font-size="7.6" font-weight="400" fill="#94A3B8">(${esc(
+      feeder ? feeder.nama : 'Feeder Utama'
+    )})</text>`;
+
+    // Realistic threaded rubber gland boot
+    g += `<rect x="${xGland}" y="${trayMidY - 15}" width="24" height="30" rx="3" fill="url(#glandGrad)" stroke="#0F172A" stroke-width="0.9"/>`;
+    g += `<line x1="${xGland + 5}" y1="${trayMidY - 15}" x2="${xGland + 5}" y2="${trayMidY + 15}" stroke="#64748B" stroke-width="1"/>`;
+    g += `<line x1="${xGland + 10}" y1="${trayMidY - 15}" x2="${xGland + 10}" y2="${trayMidY + 15}" stroke="#1E293B" stroke-width="1.2"/>`;
+    g += `<line x1="${xGland + 15}" y1="${trayMidY - 15}" x2="${xGland + 15}" y2="${trayMidY + 15}" stroke="#64748B" stroke-width="1"/>`;
+    g += `<rect x="${isL ? xGland + 20 : xGland - 3}" y="${trayMidY - 18}" width="7" height="36" rx="2" fill="#475569" stroke="#1E293B" stroke-width="0.8"/>`;
+  };
+  drawTrunkSide('left');
+  drawTrunkSide('right');
+
+  // Individual multi-color fiber fan-out directly from both gland boots into sleeves
+  const fanStartL = encX1 + 15;
+  const fanStartR = encX2 - 15;
+  baris.forEach((b, i) => {
+    const y = rowY(i);
+    const isAct = hasActive && b.core.id === activeCableId;
+    const op = rowOpacity(b.core.id);
+    const strokeCol = readableDark(b.core.color);
+    const spreadY = trayMidY + (i - (n - 1) / 2) * (n <= 6 ? 3.5 : 2.2);
+    const w = isAct ? 2.4 : 1.7;
+
+    g += `<path d="M ${fanStartL} ${spreadY} C ${fanStartL + 34} ${spreadY} ${
+      colL - sleeveHalf - 34
+    } ${y} ${colL - sleeveHalf} ${y}" stroke="${esc(strokeCol)}" stroke-width="${w}" fill="none" opacity="${
+      op * 0.92
+    }"/>`;
+    g += `<path d="M ${fanStartR} ${spreadY} C ${fanStartR - 34} ${spreadY} ${
+      colR + sleeveHalf + 34
+    } ${y} ${colR + sleeveHalf} ${y}" stroke="${esc(strokeCol)}" stroke-width="${w}" fill="none" opacity="${
+      op * 0.92
+    }"/>`;
+  });
+
+  // Active core highlight zones & thin glowing row band
+  const zones: ClosureCoreZone[] = [];
+  baris.forEach((b, i) => {
+    const y = rowY(i);
+    const bandY = y - PITCH / 2 + 2;
+    const bandH = PITCH - 4;
+    const status: ClosureCoreZone['status'] =
+      b.petik && b.keluar.length
+        ? 'campur'
+        : b.petik
+        ? 'dipetik'
+        : b.keluar.length
+        ? 'output'
+        : 'lewat';
+    zones.push({
+      cableId: b.core.id,
+      coreId: b.core.coreId,
+      nama: b.core.nama,
+      color: b.core.color,
+      status,
+      x: trayX1 + 8,
+      y: bandY,
+      w: trayX2 - trayX1 - 16,
+      h: bandH,
+      svgW: W,
+      svgH: H,
+    });
+
+    if (hasActive && b.core.id === activeCableId) {
+      const hlColor = readableDark(b.core.color);
+      g += `<rect x="${trayX1 + 8}" y="${bandY}" width="${trayX2 - trayX1 - 16}" height="${bandH}" rx="5" fill="${esc(
+        hlColor
+      )}" fill-opacity="0.11" stroke="${esc(hlColor)}" stroke-width="1" stroke-opacity="0.72"/>`;
+    }
+  });
+
+  // 6. Core rows, splice sleeves, DIPETIK (TAP) routing & non-overlapping multi-lane SC/APC return bus
+  let petikLane = 0;
+
+  // Color palette keeps single return path emerald (#34D399) and separates multi-lane cables clearly
+  const outPalette = [
+    { stroke: '#34D399', pillBg: '#0F766E', pillBorder: '#34D399', text: '#6EE7B7' },
+    { stroke: '#38BDF8', pillBg: '#0C4A6E', pillBorder: '#38BDF8', text: '#7DD3FC' },
+    { stroke: '#A78BFA', pillBg: '#4C1D95', pillBorder: '#A78BFA', text: '#DDD6FE' },
+    { stroke: '#FBBF24', pillBg: '#78350F', pillBorder: '#FBBF24', text: '#FDE68A' },
+    { stroke: '#FB7185', pillBg: '#881337', pillBorder: '#FB7185', text: '#FECDD3' },
+    { stroke: '#2DD4BF', pillBg: '#115E59', pillBorder: '#2DD4BF', text: '#99F6E4' },
+  ];
+
+  interface OutRouteItem {
+    rowIdx: number;
+    y: number;
+    xR: number;
+    k: (typeof baris)[number]['keluar'][number];
+    stageIdx: number;
+    stage: (typeof stagePos)[number];
+    portSlotIdx: number;
+    outY: number;
+    outDbm: string;
+    isAct: boolean;
+    op: number;
+    laneIdx: number;
+    dropX: number;
+    trayDropX: number;
+    channelY: number;
   }
 
-  g += `<path d="M0 ${feedY} H ${bendL - 34}" stroke="#e8000d" stroke-width="11" fill="none"/>`;
-  g += `<path d="M ${bendR + 34} ${feedY} H ${W}" stroke="#e8000d" stroke-width="11" fill="none"/>`;
-  g += `<path d="M ${bendL - 34} ${feedY} Q ${bendL} ${feedY} ${bendL} ${feedY - 30} L ${bendL} ${trayY + trayH + 6}" stroke="#e8000d" stroke-width="11" fill="none" stroke-linecap="round"/>`;
-  g += `<path d="M ${bendR + 34} ${feedY} Q ${bendR} ${feedY} ${bendR} ${feedY - 30} L ${bendR} ${trayY + trayH + 6}" stroke="#e8000d" stroke-width="11" fill="none" stroke-linecap="round"/>`;
-  g += `<text x="${bendL - 46}" y="${feedY - 16}" font-family="Arial, sans-serif" font-size="18" font-weight="bold" fill="#0033cc">B</text>`;
-  g += `<text x="${bendR + 22}" y="${feedY - 16}" font-family="Arial, sans-serif" font-size="18" font-weight="bold" fill="#0033cc">B</text>`;
-
-  g += `<path d="M ${bendL} ${trayY + trayH + 6} Q ${bendL} ${trayY + trayH - 20} ${bendL + 40} ${trayY + trayH - 20} L ${trayX1 - 10} ${trayY + trayH - 20}" stroke="${warnaTube}" stroke-width="6" fill="none"/>`;
-  g += `<path d="M ${bendR} ${trayY + trayH + 6} Q ${bendR} ${trayY + trayH - 20} ${bendR - 40} ${trayY + trayH - 20} L ${trayX2 + 10} ${trayY + trayH - 20}" stroke="${warnaTube}" stroke-width="6" fill="none"/>`;
-
-  plat((trayX1 + trayX2) / 2, trayY - 8, `${esc(tube ? tube.nama : 'TUBE')} — ${n} CORE`, {
-    anc: 'middle',
-    uk: 11,
-    tebal: true,
-    warna: '#555',
-  });
+  const outRoutes: OutRouteItem[] = [];
 
   baris.forEach((b, i) => {
     const y = rowY(i);
-    g += `<path d="M ${trayX1 - 10} ${trayY + trayH - 20} C ${trayX1 + 6} ${trayY + trayH - 20} ${colL - 40} ${y} ${colL - 16} ${y}" stroke="${b.core.color}" stroke-width="2" fill="none" opacity=".85"/>`;
-    g += `<path d="M ${trayX2 + 10} ${trayY + trayH - 20} C ${trayX2 - 6} ${trayY + trayH - 20} ${colR + 40} ${y} ${colR + 16} ${y}" stroke="${b.core.color}" stroke-width="2" fill="none" opacity=".85"/>`;
-  });
-
-  const laneP = trayY - 42;
-  const sxIn = trayX2 - 150;
-  const sxOut = trayX2 - 150;
-
-  baris.forEach((b, i) => {
-    const y = rowY(i);
-    const no = String(b.core.coreId).padStart(2, '0');
-    g += `<rect x="${colL - 16}" y="${y - 8}" width="32" height="16" rx="3" fill="#eef1f4" stroke="#aab" stroke-width=".8"/>`;
-    g += `<rect x="${colR - 16}" y="${y - 8}" width="32" height="16" rx="3" fill="#eef1f4" stroke="#aab" stroke-width=".8"/>`;
-    g += `<text x="${colL}" y="${y + 4}" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" fill="#333">${no}</text>`;
-    g += `<text x="${colR}" y="${y + 4}" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" fill="#333">${no}</text>`;
+    const xL = colL + sleeveHalf;
+    const xR = colR - sleeveHalf;
+    const isAct = hasActive && b.core.id === activeCableId;
+    const op = rowOpacity(b.core.id);
+    const strokeCol = readableDark(b.core.color);
 
     if (b.lewat) {
-      g += `<line x1="${colL + 16}" y1="${y}" x2="${colR - 16}" y2="${y}" stroke="${b.core.color}" stroke-width="2.4"/>`;
-      const dx = i % 2 ? -26 : 26;
-      g += `<circle cx="${(colL + colR) / 2 + dx}" cy="${y}" r="4" fill="#1FA37A" stroke="#fff" stroke-width="1.2"/>`;
+      // Continuous straight-through fiber + heat-shrink sleeve + "Lewat / Splice" capsule
+      g += `<line x1="${xL}" y1="${y}" x2="${xR}" y2="${y}" stroke="${esc(strokeCol)}" stroke-width="${
+        isAct ? 2.4 : 1.75
+      }" opacity="${op}"/>`;
+      const cx = (xL + xR) / 2;
+      g += `<g opacity="${op}">`;
+      // Heat-shrink splice sleeve on left of center
+      g += `<rect x="${cx - 46}" y="${y - 5.5}" width="38" height="11" rx="5.5" fill="#0C3B32" stroke="#10B981" stroke-width="0.9"/>`;
+      g += `<circle cx="${cx - 27}" cy="${y}" r="2" fill="#34D399"/>`;
+      // Matching "Lewat / Splice" pill beside sleeve
+      g += `<rect x="${cx - 2}" y="${y - 6}" width="54" height="12" rx="3" fill="#0E2C26" stroke="#10B981" stroke-width="0.8"/>`;
+      g += `<text x="${cx + 25}" y="${y + 2.6}" text-anchor="middle" font-family="${SANS}" font-size="7.1" font-weight="500" fill="#6EE7B7">Lewat / Splice</text>`;
+      g += `</g>`;
+    } else {
+      // Dashed faint continuation inside tray for tapped / output core
+      g += `<line x1="${xL}" y1="${y}" x2="${xR}" y2="${y}" stroke="${esc(
+        strokeCol
+      )}" stroke-width="1.2" stroke-dasharray="3.5 3.5" opacity="${(op * 0.35).toFixed(2)}"/>`;
     }
-    if (b.petik) {
-      const kiri = b.petikSisi === 'kiri';
-      const xTitik = kiri ? colL + 16 : colR - 16;
-      const xBelok = kiri ? colL + 70 : colR - 70;
-      g += `<path d="M ${xTitik} ${y} H ${xBelok} V ${laneP} H ${sxIn}" stroke="${b.core.color}" stroke-width="2.6" fill="none"/>`;
-      g += `<circle cx="${xTitik}" cy="${y}" r="4.5" fill="#1FA37A" stroke="#fff" stroke-width="1.2"/>`;
-      plat(kiri ? xBelok + 5 : xBelok - 5, y - 7, 'PETIK', {
-        anc: kiri ? 'start' : 'end',
-        uk: 9.5,
-        tebal: true,
-        warna: '#c0392b',
-      });
+
+    if (b.petik && stagePos[0]) {
+      const s0 = stagePos[0];
+      const useLeftCorridor = totalPetik > 1 || i > 0;
+      const tapRiserX = useLeftCorridor ? trayX1 - 12 - petikLane * 10 : colL;
+      const tapEntryY = totalPetik > 1 ? s0.y + (petikLane - (totalPetik - 1) / 2) * 5 : s0.y;
+      petikLane += 1;
+
+      const pathD = useLeftCorridor
+        ? `M ${colL - sleeveHalf} ${y} H ${tapRiserX} V ${tapEntryY} H ${s0.xIn - 4}`
+        : `M ${tapRiserX} ${y - sleeveH / 2} V ${tapEntryY} H ${s0.xIn - 4}`;
+      g += `<path d="${pathD}" stroke="#0E1522" stroke-width="${isAct ? 5.2 : 4.2}" fill="none" stroke-linejoin="round" opacity="${op}"/>`;
+      g += `<path d="${pathD}" stroke="${esc(strokeCol)}" stroke-width="${
+        isAct ? 2.5 : 1.9
+      }" fill="none" stroke-linejoin="round" opacity="${op}"/>`;
+      g += drawArrowHead(s0.xIn - 1, tapEntryY, 'right', strokeCol, 4.1, op);
+      g += `<circle cx="${xL}" cy="${y}" r="3.2" fill="#EF4444" stroke="#0F172A" stroke-width="0.9" opacity="${op}"/>`;
+
+      // "DIPETIK (TAP)" dark maroon pill right beside core sleeve
+      overlayLayer.push(
+        `<g opacity="${op}">` +
+          `<rect x="${xL + 10}" y="${y - 6.5}" width="64" height="13" rx="6.5" fill="#3D141C" stroke="#EF4444" stroke-width="0.85"/>` +
+          `<text x="${xL + 42}" y="${y + 2.6}" text-anchor="middle" font-family="${SANS}" font-size="6.8" font-weight="600" letter-spacing="0.2" fill="#FCA5A5">DIPETIK (TAP)</text>` +
+          `</g>`
+      );
+
+      // Subtle caption underneath S1 (only once for the primary tapped core)
+      if (petikLane === 1) {
+        const tapCaption =
+          totalPetik > 1
+            ? `Dipetik | ${totalPetik} Core (${petikCores.join(', ')})`
+            : `Dipetik | Tap from Core ${String(b.core.coreId).padStart(2, '0')}`;
+        overlayLayer.push(
+          `<text x="${(s0.xIn + s0.xOut) / 2}" y="${bayY + bayH - 11}" text-anchor="middle" font-family="${SANS}" font-size="7" font-weight="500" fill="#94A3B8" opacity="${op}">${esc(
+            tapCaption
+          )}</text>`
+        );
+      }
     }
+
     b.keluar.forEach((k) => {
-      const kiri = k.sisi === 'kiri';
-      const xTitik = kiri ? colL - 16 : colR + 16;
-      const xBelok = kiri ? colL - 70 : colR + 70;
-      const yTahap = laneP - (k.tahap || 0) * TINGGI_TAHAP;
-      g += `<path d="M ${sxOut + 44} ${yTahap} H ${xBelok} V ${y} H ${xTitik}" stroke="${b.core.color}" stroke-width="2" fill="none" opacity=".9"/>`;
-      const wrp = warnaRasio(T[k.tahap] ? T[k.tahap].r : null);
-      g += `<circle cx="${xTitik}" cy="${y}" r="5.5" fill="${wrp.isi}" stroke="#fff" stroke-width="1.4"/>`;
-      plat(kiri ? xTitik - 9 : xTitik + 9, y - 7, k.label, {
-        anc: kiri ? 'end' : 'start',
-        uk: 9,
-        tebal: true,
-        warna: wrp.tepi,
+      const stageIdx = stagePos[k.tahap] ? k.tahap : 0;
+      const stage = stagePos[stageIdx];
+      if (!stage) return;
+      const freeSlot = bebas[k.idx];
+      const portSlotIdx = freeSlot ? freeSlot.port : 0;
+      const outY = getStagePortY(stageIdx, portSlotIdx);
+      const outPort = dy.ok ? dy.port.find((p) => p.idx === k.idx) : null;
+      const outDbm = outPort && outPort.daya !== null ? `${fmtDb(outPort.daya)} dBm` : '';
+      outRoutes.push({
+        rowIdx: i,
+        y,
+        xR,
+        k,
+        stageIdx,
+        stage,
+        portSlotIdx,
+        outY,
+        outDbm,
+        isAct,
+        op,
+        laneIdx: 0,
+        dropX: 0,
+        trayDropX: 0,
+        channelY: 0,
       });
     });
   });
 
-  T.forEach((t, i) => {
-    const yS = laneP - i * TINGGI_TAHAP;
-    if (t.dari >= 0) {
-      const yI = laneP - t.dari * TINGGI_TAHAP;
-      g += `<path d="M ${sxIn + 44} ${yI} H ${sxIn + 56} V ${yS} H ${sxIn}" stroke="#1b4f72" stroke-width="1.8" fill="none" stroke-dasharray="4 3"/>`;
-      plat(sxIn + 57, (yI + yS) / 2 + 3, `S${t.dari + 1}-${t.dariPort + 1}`, {
-        uk: 8,
-        warna: '#1b4f72',
-      });
+  // Sort outgoing routes cleanly by (stage left->right, port Y top->bottom) so lanes don't braid
+  outRoutes.sort((a, b) => a.stageIdx - b.stageIdx || a.outY - b.outY || a.rowIdx - b.rowIdx);
+
+  // Assign vertical dropX per stage so wires exiting the same stage stay cleanly separated
+  const byStage = new Map<number, OutRouteItem[]>();
+  outRoutes.forEach((r) => {
+    const arr = byStage.get(r.stageIdx) || [];
+    arr.push(r);
+    byStage.set(r.stageIdx, arr);
+  });
+
+  byStage.forEach((group, sIdx) => {
+    const nextStage = stagePos[sIdx + 1];
+    group.forEach((r, idx) => {
+      if (nextStage) {
+        // Inter-stage output (e.g. S1 pass-through): drop cleanly left of the cascade elbow
+        const maxOffset = Math.min(82, Math.max(48, (nextStage.xIn - r.stage.xOut) * 0.5));
+        r.dropX = r.stage.xOut + Math.max(30, maxOffset - idx * 14);
+      } else {
+        // Rightmost stage output (e.g. S2 or single 1:8): route into the wide right corridor up to bayX2 - 14
+        // Upper port drops furthest right (matches upper channelY), creating zero crossings inside the corridor!
+        const rightEdge = bayX2 - 14;
+        const minDrop = r.stage.xOut + 24;
+        const step = group.length > 1 ? Math.min(14, Math.max(8, (rightEdge - minDrop) / group.length)) : 14;
+        r.dropX = Math.max(minDrop, rightEdge - idx * step);
+      }
+    });
+  });
+
+  // Assign unique trayDropX ordered by destination rowIdx ascending (top row drops furthest right -> zero label crossing!)
+  const byRow = [...outRoutes].sort((a, b) => a.rowIdx - b.rowIdx || a.stageIdx - b.stageIdx);
+  byRow.forEach((r, idx) => {
+    const rightAnchor = totalOut === 1 ? trayX2 - 126 : r.xR - 74;
+    const minTrayDrop = (colL + sleeveHalf + colR - sleeveHalf) / 2 + 64; // always right of "Lewat / Splice" pills
+    const step = byRow.length > 1 ? Math.min(18, Math.max(10, (rightAnchor - minTrayDrop) / Math.max(1, byRow.length - 1))) : 0;
+    r.trayDropX = Math.max(minTrayDrop, rightAnchor - idx * step);
+  });
+
+  // Assign unique horizontal channelY lanes (22px pitch) — never overlaps SC/APC pills!
+  // Inter-stage (S1) returns occupy lower lanes closer to the tray so they don't slice through S2 horizontal lanes;
+  // rightmost stage (S2) returns keep top-to-bottom port order above them.
+  const channelOrder = [...outRoutes].sort((a, b) => {
+    const aIsLast = !stagePos[a.stageIdx + 1] ? 1 : 0;
+    const bIsLast = !stagePos[b.stageIdx + 1] ? 1 : 0;
+    if (aIsLast !== bIsLast) return bIsLast - aIsLast; // rightmost stage gets upper lanes (smaller Y)
+    return a.outY - b.outY || a.rowIdx - b.rowIdx;
+  });
+  channelOrder.forEach((r, idx) => {
+    r.laneIdx = idx;
+    r.channelY =
+      totalOut === 1
+        ? trayY - Math.round(channelGap / 2)
+        : trayY - 18 - (totalOut - 1 - idx) * OUT_LANE_PITCH;
+  });
+
+  // Draw all return wire paths first so SC/APC pills and labels always render cleanly above crossing wires
+  outRoutes.forEach((r) => {
+    const pal = totalOut === 1 ? outPalette[0] : outPalette[r.laneIdx % outPalette.length];
+    const pathD = `M ${r.stage.xOut} ${r.outY} H ${r.dropX} V ${r.channelY} H ${r.trayDropX} V ${r.y} H ${r.xR - 2}`;
+    g += `<path d="${pathD}" stroke="#0E1522" stroke-width="${r.isAct ? 5.2 : 4.2}" fill="none" stroke-linejoin="round" opacity="${r.op}"/>`;
+    g += `<path d="${pathD}" stroke="${pal.stroke}" stroke-width="${
+      r.isAct ? 2.4 : 1.85
+    }" fill="none" stroke-linejoin="round" opacity="${r.op}"/>`;
+    g += `<circle cx="${r.xR}" cy="${r.y}" r="3.2" fill="#3B82F6" stroke="#0F172A" stroke-width="0.9" opacity="${r.op}"/>`;
+  });
+
+  // Draw OUT labels, staggered SC/APC pills, and return-leg sleeve labels in overlayLayer
+  const stageLabelCount = new Map<number, number>();
+  outRoutes.forEach((r) => {
+    const pal = totalOut === 1 ? outPalette[0] : outPalette[r.laneIdx % outPalette.length];
+    const group = byStage.get(r.stageIdx) || [r];
+    const stageCount = group.length;
+    const sIdxSeen = stageLabelCount.get(r.stageIdx) ?? 0;
+    stageLabelCount.set(r.stageIdx, sIdxSeen + 1);
+
+    // Stage connector exit label (lifted cleanly above wire halo with crisp dark outline)
+    const isInterStage = Boolean(stagePos[r.stageIdx + 1]);
+    if (isInterStage && stageCount === 1) {
+      overlayLayer.push(
+        `<g opacity="${r.op}">` +
+          `<text x="${r.stage.xOut + 6}" y="${r.outY - 6}" font-family="${SANS}" font-size="6.8" font-weight="500" fill="#CBD5E1" paint-order="stroke" stroke="#182233" stroke-width="2.6">OUT ${
+            r.portSlotIdx + 1
+          }: Pass-through</text>` +
+          (r.outDbm
+            ? `<text x="${r.stage.xOut + 6}" y="${r.outY + 10.5}" font-family="${SANS}" font-size="6.8" font-weight="500" fill="${pal.text}" paint-order="stroke" stroke="#182233" stroke-width="2.6">${esc(
+                r.outDbm
+              )}</text>`
+            : '') +
+          `</g>`
+      );
+    } else {
+      const lbl = r.outDbm ? `${r.k.label} · ${r.outDbm}` : r.k.label;
+      overlayLayer.push(
+        `<text x="${r.stage.xOut + 6}" y="${r.outY - 5.5}" font-family="${SANS}" font-size="6.5" font-weight="500" fill="${pal.text}" paint-order="stroke" stroke="#182233" stroke-width="2.8" opacity="${r.op}">${esc(
+          lbl
+        )}</text>`
+      );
     }
-    const wr = warnaRasio(t.r);
-    g += `<polygon points="${sxIn},${yS - 14} ${sxIn},${yS + 14} ${sxIn + 44},${yS + 27} ${sxIn + 44},${yS - 27}" fill="${wr.isi}" stroke="${wr.tepi}" stroke-width="1.4"/>`;
-    lapisanLabel.push(
-      `<text x="${sxIn + 22}" y="${yS - 2}" text-anchor="middle" font-family="Arial, sans-serif" font-size="8.5" font-weight="bold" fill="#e6f2ff">S${i + 1}</text>` +
-        `<text x="${sxIn + 22}" y="${yS + 10}" text-anchor="middle" font-family="Arial, sans-serif" font-size="11" font-weight="bold" fill="#fff">1:${t.r}</text>`
+
+    // Staggered SC/APC connector pill seated on each dedicated horizontal lane (widely spread per stage group)
+    const pillTxt = totalOut === 1 ? 'SC/APC' : `SC/APC · ${r.k.label}`;
+    const pillW = totalOut === 1 ? 48 : Math.max(66, Math.min(82, pillTxt.length * 5 + 14));
+    const spanL = Math.min(r.dropX, r.trayDropX);
+    const spanR = Math.max(r.dropX, r.trayDropX);
+    const usableL = spanL + pillW / 2 + 10;
+    const usableR = spanR - pillW / 2 - 10;
+    let scX = (spanL + spanR) / 2;
+    if (stageCount > 1 && usableR > usableL) {
+      const frac = sIdxSeen / Math.max(1, stageCount - 1);
+      // Alternate left->right across the horizontal runway for maximum visual separation
+      const spreadFrac = 0.08 + (stageCount % 2 === 0 ? frac : 1 - frac) * 0.84;
+      scX = usableL + spreadFrac * (usableR - usableL);
+    } else if (totalOut > 1 && usableR > usableL) {
+      scX = isInterStage ? usableL + (usableR - usableL) * 0.38 : usableL + (usableR - usableL) * 0.62;
+    }
+
+    overlayLayer.push(
+      `<g opacity="${r.op}">` +
+        `<rect x="${(scX - pillW / 2).toFixed(1)}" y="${(r.channelY - 6.5).toFixed(1)}" width="${pillW}" height="13" rx="3" fill="${pal.pillBg}" stroke="${pal.pillBorder}" stroke-width="0.95"/>` +
+        `<text x="${scX.toFixed(1)}" y="${(r.channelY + 2.6).toFixed(1)}" text-anchor="middle" font-family="${SANS}" font-size="6.7" font-weight="600" letter-spacing="0.3" fill="#FFFFFF">${esc(
+          pillTxt
+        )}</text>` +
+        `</g>`
+    );
+
+    // Return-leg label above horizontal line entering right sleeve
+    const retTxt = totalOut === 1 ? `${r.k.label} / Lanjut Feeder` : `${r.k.label} → Feeder`;
+    overlayLayer.push(
+      `<text x="${((r.trayDropX + r.xR) / 2).toFixed(1)}" y="${r.y - 6}" text-anchor="middle" font-family="${SANS}" font-size="6.6" font-weight="500" fill="#CBD5E1" opacity="${r.op}">${esc(
+        retTxt
+      )}</text>`
     );
   });
 
-  plat(
-    sxIn + 22,
-    laneP - (T.length - 1) * TINGGI_TAHAP - 34,
-    `${rantaiTeks(box)} · ${box.numOutputs} drop`,
-    { anc: 'middle', uk: 10, tebal: true, warna: '#2980b9' }
-  );
+  // 7. Left & right colored core sleeve holders (01..N)
+  baris.forEach((b, i) => {
+    const y = rowY(i);
+    const no = String(b.core.coreId).padStart(2, '0');
+    const isAct = hasActive && b.core.id === activeCableId;
+    const op = rowOpacity(b.core.id);
+    const swCol = b.core.color;
+    const borderCol = isAct ? readableDark(b.core.color) : '#475569';
+    const borderW = isAct ? '1.3' : '0.8';
 
-  const rasioDipakai = [...new Set(T.map((t) => t.r))].sort((a, b) => a - b);
-  let lx = 96;
-  rasioDipakai.forEach((r) => {
-    const w = warnaRasio(r);
-    g += `<rect x="${lx}" y="${H - 32}" width="10" height="10" rx="2" fill="${w.isi}" stroke="${w.tepi}"/>`;
-    g += `<text x="${lx + 14}" y="${H - 23.5}" font-family="Arial, sans-serif" font-size="9.5" fill="#555">1:${r}</text>`;
-    lx += 48;
+    const lx = colL - sleeveHalf;
+    const sy = y - sleeveH / 2;
+    g += `<g opacity="${op}">`;
+    g += `<rect x="${lx}" y="${sy}" width="${sleeveW}" height="${sleeveH}" rx="3" fill="#1E293B" stroke="${borderCol}" stroke-width="${borderW}"/>`;
+    g += `<rect x="${lx + 0.6}" y="${sy + 0.6}" width="6" height="${sleeveH - 1.2}" rx="2" fill="${esc(swCol)}"/>`;
+    g += `<text x="${lx + 17.5}" y="${y + 3.2}" text-anchor="middle" font-family="${SANS}" font-size="8.6" font-weight="600" fill="#F1F5F9">${no}</text>`;
+
+    const rx = colR - sleeveHalf;
+    g += `<rect x="${rx}" y="${sy}" width="${sleeveW}" height="${sleeveH}" rx="3" fill="#1E293B" stroke="${borderCol}" stroke-width="${borderW}"/>`;
+    g += `<rect x="${rx + sleeveW - 6.6}" y="${sy + 0.6}" width="6" height="${sleeveH - 1.2}" rx="2" fill="${esc(swCol)}"/>`;
+    g += `<text x="${rx + 11.5}" y="${y + 3.2}" text-anchor="middle" font-family="${SANS}" font-size="8.6" font-weight="600" fill="#F1F5F9">${no}</text>`;
+    g += `</g>`;
   });
 
-  const nLewat = baris.filter((b) => b.lewat).length;
-  const petikList = baris
-    .filter((b) => b.petik)
-    .map((b) => String(b.core.coreId).padStart(2, '0'));
-  const petikDesc = petikList.length
-    ? `core ${petikList.join(', ')} dipetik`
-    : 'belum ada core dipetik';
-  g += `<text x="96" y="${H - 10}" font-family="Arial, sans-serif" font-size="10.5" fill="#555">${n} core · ${nLewat} lewat · ${petikDesc} · splitter ${rantaiTeks(box)} (${box.numOutputs} port)</text>`;
+  // 8. Bottom dark legend strip matching the reference verbatim
+  g += `<rect x="24" y="${footerY}" width="${W - 48}" height="${footerH}" rx="7" fill="#141D2C" stroke="#2A384D" stroke-width="0.9"/>`;
+  let lx = 36;
+  const ly = footerY + footerH / 2;
 
-  g += lapisanLabel.join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">${g}</svg>`;
+  T.forEach((t, i) => {
+    g += `<rect x="${lx}" y="${ly - 7}" width="48" height="14" rx="3" fill="#263849" stroke="#5e7184" stroke-width="1"/>`;
+    g += `<rect x="${lx + 1.2}" y="${ly - 5.5}" width="3.5" height="11" rx="0.8" fill="#2ebd6b"/>`;
+    g += `<text x="${lx + 26}" y="${ly + 2.7}" text-anchor="middle" font-family="${SANS}" font-size="7.3" font-weight="600" fill="#f8fafc">S${
+      i + 1
+    } 1:${t.r}</text>`;
+    lx += 56;
+  });
+
+  g += `<rect x="${lx}" y="${ly - 3.5}" width="16" height="7" rx="3.5" fill="#0C3B32" stroke="#10B981" stroke-width="0.8"/>`;
+  g += `<circle cx="${lx + 8}" cy="${ly}" r="1.4" fill="#34D399"/>`;
+  g += `<text x="${lx + 22}" y="${ly + 2.8}" font-family="${SANS}" font-size="8" font-weight="500" fill="#CBD5E1">Lewat / Splice</text>`;
+  lx += 92;
+
+  g += `<circle cx="${lx + 4}" cy="${ly}" r="3.2" fill="#EF4444"/>`;
+  g += `<text x="${lx + 12}" y="${ly + 2.8}" font-family="${SANS}" font-size="8" font-weight="500" fill="#CBD5E1">Dipetik (Tap)</text>`;
+  lx += 78;
+
+  g += `<circle cx="${lx + 4}" cy="${ly}" r="3.2" fill="#3B82F6"/>`;
+  g += `<text x="${lx + 12}" y="${ly + 2.8}" font-family="${SANS}" font-size="8" font-weight="500" fill="#CBD5E1">Output</text>`;
+  lx += 50;
+
+  g += `<rect x="${lx}" y="${ly - 4}" width="18" height="8" rx="2.5" fill="#0F766E" stroke="#34D399" stroke-width="0.8"/>`;
+  g += `<text x="${lx + 24}" y="${ly + 2.8}" font-family="${SANS}" font-size="8" font-weight="500" fill="#CBD5E1">SC/APC Connector</text>`;
+
+  const petikText = petikCores.length
+    ? `${nPetik} Dipetik (Core ${petikCores.join(', ')})`
+    : '0 Dipetik';
+  g += `<text x="${W - 36}" y="${ly + 2.8}" text-anchor="end" font-family="${SANS}" font-size="8.2" font-weight="500" fill="#CBD5E1">${n} Core Total · ${nLewat} Lewat/Splice · ${esc(
+    petikText
+  )} · ${nCascaded} Cascaded · ${box.numOutputs} Drop Ports</text>`;
+
+  g += overlayLayer.join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${defs}${g}</svg>`;
+  return { svg, zones, width: W, height: H };
+}
+
+export function generateClosureSvg(
+  items: FtthItems,
+  box: OdpBox,
+  options: ClosureSvgOptions = {}
+): string {
+  return generateClosureDiagram(items, box, options).svg;
 }

@@ -8,6 +8,7 @@ import {
   computeSegments,
   dayaODP,
   findDuplicateCoreIds,
+  generateClosureDiagram,
   generateClosureSvg,
   generateKml,
   hitungLayout,
@@ -162,6 +163,50 @@ test('generateKml and generateClosureSvg output valid markup', () => {
   assert.ok(svg.startsWith('<svg'));
   assert.ok(svg.includes('1:2'));
   assert.ok(svg.includes('1:4'));
+  assert.ok(svg.includes('FROM OLT'));
+  assert.ok(svg.includes('UPSTREAM'));
+  assert.ok(svg.includes('TO NEXT CLOSURE'));
+  assert.ok(svg.includes('DOWNSTREAM'));
+  assert.ok(!svg.includes('CUSTOMER DROP'));
+  assert.ok(svg.includes('EST. DAYA KELUAR'));
+  assert.ok(svg.includes('EST. LOSS TOTAL'));
+  assert.ok(svg.includes('Tube 1 (Biru) · 6 Core'));
+  assert.ok(svg.includes('Lewat / Splice'));
+  assert.ok(svg.includes('DIPETIK (TAP)'));
+  assert.ok(svg.includes('SC/APC'));
+  assert.ok(svg.includes('Output'));
+
+  const diagram = generateClosureDiagram(demo.items, demo.items.boxes[0]);
+  assert.equal(diagram.zones.length, 6);
+  const activeDiagram = generateClosureDiagram(demo.items, demo.items.boxes[0], {
+    activeCableId: diagram.zones[0].cableId,
+  });
+  assert.ok(activeDiagram.svg.includes('fill-opacity="0.11"'));
+
+  // Multi-output stress test: 3 outputs from S1 & S2 returning to feeder cores 1, 2, 3
+  const multiDemo = createDemoPayload();
+  const box = multiDemo.items.boxes[0];
+  const tubeCores = multiDemo.items.cables.filter((c) => c.tubeId === multiDemo.items.tubes[0].id);
+  multiDemo.items.connectors.push(
+    { id: 901, cableId: tubeCores[1].id, boxId: box.id, portType: 'out', portIdx: 1, dir: 'right', tx: box.x + 200, color: tubeCores[1].color },
+    { id: 902, cableId: tubeCores[2].id, boxId: box.id, portType: 'out', portIdx: 2, dir: 'right', tx: box.x + 200, color: tubeCores[2].color }
+  );
+  const multi = generateClosureDiagram(multiDemo.items, box);
+  assert.ok(multi.height > diagram.height, `expected expanded height (${multi.height} > ${diagram.height})`);
+  const pillYs = [...multi.svg.matchAll(/<rect x="[^"]+" y="([^"]+)" width="[^"]+" height="13" rx="3"/g)].map((m) =>
+    Number(m[1])
+  );
+  assert.equal(pillYs.length, 3, `expected 3 SC/APC pills, got ${pillYs.length}`);
+  const sortedYs = [...pillYs].sort((a, b) => a - b);
+  for (let i = 1; i < sortedYs.length; i++) {
+    assert.ok(
+      sortedYs[i] - sortedYs[i - 1] >= 20,
+      `SC/APC pills overlap vertically: ${sortedYs[i - 1]} vs ${sortedYs[i]}`
+    );
+  }
+  assert.ok(multi.svg.includes('SC/APC · S1-1'));
+  assert.ok(multi.svg.includes('SC/APC · S2-1'));
+  assert.ok(multi.svg.includes('SC/APC · S2-2'));
 });
 
 test('normalizePayload migrates legacy gaps array cleanly without crashing on missing olts', () => {

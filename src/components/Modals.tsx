@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { X, Download, Upload, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Download, Upload, Plus, Trash2, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 import {
   FtthItems,
   OdpBox,
@@ -13,7 +13,7 @@ import {
   feederById,
   feederOfTube,
   fmtDb,
-  generateClosureSvg,
+  generateClosureDiagram,
   getOptConfig,
   jalurSuplai,
   jalurTurunan,
@@ -26,6 +26,7 @@ import {
   tahapDari,
   tubeFeeder,
   tubeOf,
+  uraiKoordinat,
   warnaPort,
   warnaRasio,
 } from '../core/ftthLogic';
@@ -37,10 +38,23 @@ const ModalShell: React.FC<{
   title: string;
   subtitle?: string;
   maxWidth?: string;
+  backdropClassName?: string;
+  panelClassName?: string;
+  bodyClassName?: string;
   headerActions?: React.ReactNode;
   onClose: () => void;
   children: React.ReactNode;
-}> = ({ title, subtitle, maxWidth = 'max-w-2xl', headerActions, onClose, children }) => (
+}> = ({
+  title,
+  subtitle,
+  maxWidth = 'max-w-2xl',
+  backdropClassName = 'p-4',
+  panelClassName = 'max-h-[88vh]',
+  bodyClassName = 'overflow-y-auto',
+  headerActions,
+  onClose,
+  children,
+}) => (
   <div
     role="dialog"
     aria-modal="true"
@@ -48,17 +62,17 @@ const ModalShell: React.FC<{
     onClick={(e) => {
       if (e.target === e.currentTarget) onClose();
     }}
-    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4"
+    className={`fixed inset-0 z-[80] flex items-center justify-center bg-black/70 ${backdropClassName}`}
   >
     <div
-      className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-line2 bg-panel shadow-2xl ${maxWidth}`}
+      className={`flex w-full flex-col overflow-hidden rounded-xl border border-line2 bg-panel shadow-2xl ${panelClassName} ${maxWidth}`}
     >
-      <div className="flex items-center justify-between gap-3 border-b border-line bg-raise px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raise px-4 py-2.5">
         <div className="min-w-0">
           <h2 className="truncate font-display text-[16px] font-bold text-txt">{title}</h2>
           {subtitle && <p className="truncate font-mono text-[10.5px] text-dim">{subtitle}</p>}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {headerActions}
           <button
             type="button"
@@ -70,7 +84,7 @@ const ModalShell: React.FC<{
           </button>
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+      <div className={`min-h-0 flex-1 ${bodyClassName}`}>{children}</div>
     </div>
   </div>
 );
@@ -813,10 +827,96 @@ export const ClosureModal: React.FC<{
   boxId: number | null;
   onClose: () => void;
 }> = ({ items, boxId, onClose }) => {
+  const [activeCableId, setActiveCableId] = useState<number | null>(null);
+  const [fitMode, setFitMode] = useState(true);
+  const [zoomPct, setZoomPct] = useState(130);
+  const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setActiveCableId(null);
+    setFitMode(true);
+  }, [boxId]);
+
+  useEffect(() => {
+    if (boxId === null) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      setViewportSize({
+        w: Math.max(0, el.clientWidth - 20),
+        h: Math.max(0, el.clientHeight - 20),
+      });
+    };
+    update();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [boxId]);
+
   const box: OdpBox | undefined = boxId !== null ? items.boxes.find((b) => b.id === boxId) : undefined;
   if (!box) return null;
 
-  const svgStr = generateClosureSvg(items, box);
+  const diagram = generateClosureDiagram(items, box, { activeCableId });
+  const svgStr = diagram.svg;
+  const activeZone =
+    activeCableId !== null
+      ? diagram.zones.find((z) => z.cableId === activeCableId) ?? null
+      : null;
+
+  const fitScale =
+    viewportSize.w > 0 && viewportSize.h > 0
+      ? Math.min(viewportSize.w / diagram.width, viewportSize.h / diagram.height)
+      : 1.25;
+  const clampedFitPct = Math.max(70, Math.min(200, Math.round(fitScale * 100)));
+  const effectivePct = fitMode ? clampedFitPct : zoomPct;
+  const renderWidth = Math.round(diagram.width * (effectivePct / 100));
+
+  const stepZoom = (delta: number) => {
+    setFitMode(false);
+    setZoomPct((prev) => {
+      const base = fitMode ? clampedFitPct : prev;
+      return Math.max(75, Math.min(250, Math.round((base + delta) / 5) * 5));
+    });
+  };
+
+  const resetFit = () => {
+    setFitMode(true);
+    setZoomPct(clampedFitPct);
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    stepZoom(e.deltaY < 0 ? 15 : -15);
+  };
+
+  const statusLabel = (s: 'lewat' | 'dipetik' | 'output' | 'campur') =>
+    s === 'campur'
+      ? 'Dipetik & Output'
+      : s === 'dipetik'
+      ? 'Dipetik'
+      : s === 'output'
+      ? 'Output'
+      : 'Lewat / splice';
+
+  const boxMetaParts: string[] = [];
+  if (box.alamat) boxMetaParts.push(box.alamat);
+  if (box.koor) {
+    const parsed = uraiKoordinat(box.koor);
+    if (parsed.ok && parsed.nilai) {
+      const [la, ln] = parsed.nilai.split(',');
+      boxMetaParts.push(`${la.trim()}, ${ln.trim()}`);
+    }
+  }
+  const boxFeeder = box.feederId !== null ? feederById(items, box.feederId) : null;
+  const ownTubes = boxFeeder ? tubeFeeder(items, boxFeeder.id) : [];
+  const trayNo = Math.max(1, ownTubes.length ? 1 : 1);
+  const modalSubtitle = `${boxMetaParts.length ? boxMetaParts.join(' · ') : `${rantaiTeks(box)} · ${box.numOutputs} port`} | SPLICE TRAY #${trayNo}`;
 
   const downloadSvg = () => {
     const file = `${noODP(items, box).replace(/[^\w-]+/g, '_')}_closure.svg`;
@@ -825,16 +925,15 @@ export const ClosureModal: React.FC<{
 
   const downloadPng = () => {
     const img = new Image();
-    const match = svgStr.match(/viewBox="0 0 (\d+) (\d+)"/);
-    const w = match ? Number(match[1]) : 900;
-    const h = match ? Number(match[2]) : 450;
+    const w = diagram.width;
+    const h = diagram.height;
     img.onload = () => {
       const cv = document.createElement('canvas');
       cv.width = w * 2;
       cv.height = h * 2;
       const c2 = cv.getContext('2d');
       if (!c2) return;
-      c2.fillStyle = '#ffffff';
+      c2.fillStyle = '#0E1522';
       c2.fillRect(0, 0, cv.width, cv.height);
       c2.drawImage(img, 0, 0, cv.width, cv.height);
       const a = document.createElement('a');
@@ -847,40 +946,145 @@ export const ClosureModal: React.FC<{
     img.src = `data:image/svg+xml;base64,${btoa(bin)}`;
   };
 
+  const stageChain = tahapDari(box);
+  const stageDesc = `${stageChain.map((t, i) => `S${i + 1} 1:${t.r}`).join(' > ')}${
+    stageChain.length > 1 ? ' (Cascaded)' : ''
+  }`;
+
   return (
     <ModalShell
-      title={`Diagram closure — ${noODP(items, box)}`}
-      subtitle={`${rantaiTeks(box)} · ${box.numOutputs} port`}
-      maxWidth="max-w-4xl"
+      title={`DIAGRAM CLOSURE — ${noODP(items, box)}`}
+      subtitle={modalSubtitle}
+      maxWidth="max-w-[97vw] 2xl:max-w-[1520px]"
+      backdropClassName="bg-[#060A12]/80 p-2 sm:p-3"
+      panelClassName="h-[94vh] border-[#263349] bg-[#0E1522]"
+      bodyClassName="flex flex-col overflow-hidden bg-[#0E1522]"
       onClose={onClose}
       headerActions={
         <>
+          <div className="flex items-center rounded-md border border-[#2D3B52] bg-[#162032] p-0.5">
+            <button
+              type="button"
+              onClick={() => stepZoom(-20)}
+              aria-label="Perkecil diagram closure"
+              title="Perkecil"
+              className="grid h-7 w-7 place-items-center rounded text-[#CBD5E1] hover:bg-[#23324A] hover:text-white"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-[44px] px-1 text-center font-mono text-[11px] font-semibold text-[#F1F5F9]">
+              {effectivePct}%
+            </span>
+            <button
+              type="button"
+              onClick={() => stepZoom(20)}
+              aria-label="Perbesar diagram closure"
+              title="Perbesar"
+              className="grid h-7 w-7 place-items-center rounded text-[#CBD5E1] hover:bg-[#23324A] hover:text-white"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={resetFit}
+              title="Sesuaikan ukuran layar"
+              className={`ml-0.5 flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium ${
+                fitMode
+                  ? 'bg-[#2563EB]/25 text-[#60A5FA]'
+                  : 'text-[#94A3B8] hover:bg-[#23324A] hover:text-white'
+              }`}
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span className="hidden sm:inline">Sesuaikan</span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={downloadSvg}
-            className="rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#334155] bg-[#182233] px-3 py-1.5 text-[11.5px] font-medium text-[#E2E8F0] hover:bg-[#223047]"
           >
+            <Download className="h-3.5 w-3.5" />
             Unduh SVG
           </button>
           <button
             type="button"
             onClick={downloadPng}
-            className="rounded-md bg-biru px-2.5 py-1.5 text-[11.5px] font-semibold text-white hover:opacity-90"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#3B82F6] px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#2563EB]"
           >
+            <Download className="h-3.5 w-3.5" />
             Unduh PNG
           </button>
         </>
       }
     >
-      <div className="bg-kertas p-4">
-        <img
-          src={`data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`}
-          alt={`Diagram closure ${noODP(items, box)}`}
-          className="h-auto w-full rounded-md border border-line/20 bg-white shadow-sm"
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-[#4A5B6F]">
-          <span>Tahap splitter: {tahapDari(box).map((t, i) => `S${i + 1} 1:${t.r}`).join(' › ')}</span>
+      <div
+        ref={viewportRef}
+        onWheel={handleWheelZoom}
+        className="flex min-h-0 flex-1 overflow-auto bg-[#0E1522] p-1.5 sm:p-2"
+      >
+        <div
+          style={{ width: `${renderWidth}px` }}
+          className="relative m-auto shrink-0 overflow-hidden rounded-[8px] border border-[#223047] bg-[#0E1522] shadow-2xl"
+        >
+          <img
+            src={`data:image/svg+xml;utf8,${encodeURIComponent(svgStr)}`}
+            alt={`Diagram closure ${noODP(items, box)}`}
+            className="block h-auto w-full select-none"
+            draggable={false}
+          />
+          {diagram.zones.map((z) => {
+            const isSelected = activeCableId === z.cableId;
+            return (
+              <button
+                key={z.cableId}
+                type="button"
+                aria-pressed={isSelected}
+                aria-label={`Sorot Core ${String(z.coreId).padStart(2, '0')} ${z.nama} (${statusLabel(z.status)})`}
+                onClick={() =>
+                  setActiveCableId((prev) => (prev === z.cableId ? null : z.cableId))
+                }
+                title={`Core ${String(z.coreId).padStart(2, '0')} (${z.nama}) · ${statusLabel(z.status)}`}
+                style={{
+                  left: `${(z.x / z.svgW) * 100}%`,
+                  top: `${(z.y / z.svgH) * 100}%`,
+                  width: `${(z.w / z.svgW) * 100}%`,
+                  height: `${(z.h / z.svgH) * 100}%`,
+                }}
+                className="absolute cursor-pointer rounded bg-transparent transition-colors hover:bg-white/[0.04] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#60A5FA]"
+              />
+            );
+          })}
         </div>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#1E293B] bg-[#0F172A] px-4 py-2 text-[11px] text-[#94A3B8]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span>
+            Tahap Splitter:{' '}
+            <strong className="font-medium text-[#E2E8F0]">{stageDesc}</strong>
+          </span>
+          {activeZone ? (
+            <span className="inline-flex items-center gap-1.5 rounded border border-[#334155] bg-[#182233] px-2 py-0.5 text-[10.5px] font-medium text-[#F1F5F9]">
+              <span
+                className="inline-block h-2 w-2 rounded-full border border-white/30"
+                style={{ backgroundColor: activeZone.color }}
+              />
+              Core {String(activeZone.coreId).padStart(2, '0')} ({activeZone.nama}) ·{' '}
+              {statusLabel(activeZone.status)}
+              <button
+                type="button"
+                onClick={() => setActiveCableId(null)}
+                className="ml-1 text-[#60A5FA] hover:underline"
+              >
+                Reset
+              </button>
+            </span>
+          ) : (
+            <span className="text-[#64748B]">· Klik baris core untuk menyorot jalur</span>
+          )}
+        </div>
+        <span className="text-[#94A3B8]">
+          Format ekspor: SVG &amp; Gambar Resolusi Tinggi 2× (PNG)
+        </span>
       </div>
     </ModalShell>
   );
