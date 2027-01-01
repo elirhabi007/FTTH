@@ -1171,7 +1171,8 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       ctx.fillText(label, lx + 6, ly + 11.5);
     });
 
-    // 8c. Join box node & label pill placed clear of ODP boxes and splice corridors
+    // 8c. Join box node & label pill placed clear of ODP boxes, splice corridors, and sibling JB pills
+    const placedJbRects: Array<{ x: number; y: number; w: number; h: number }> = [];
     L.pita.forEach((p) => {
       const f = p.feeder;
       if (f.indukId === null || f.indukId === undefined) return;
@@ -1183,15 +1184,11 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
 
       const yAtas = pi ? pi.bawah + 8 : p.atas - 48;
       const yBawah = p.atas - 8;
-      const hasChildOdp = boxFeeder(items, f.id).length > 0;
       const visibleTubes = tubeFeeder(items, f.id).filter((t) => !t.sembunyi);
       const firstTubeFolded = visibleTubes.length > 0 && visibleTubes[0].lipat;
-      // Place node cleanly in the open corridor just below branch ODPs (above feeder label),
-      // or mid-span when there are no ODPs on the branch yet.
+      // Anchor every JB node right above its own branch feeder header so nested branches never collide mid-canvas.
       const yTarget = firstTubeFolded ? p.atas - 58 : p.atas - 50;
-      const yNode = hasChildOdp
-        ? Math.max(yAtas + 14, Math.min(yBawah - 30, yTarget))
-        : (yAtas + yBawah) / 2;
+      let yNode = Math.max(yAtas + 14, Math.min(yBawah - 30, yTarget));
 
       const nAnak = items.cables.filter((c) =>
         tubeFeeder(items, f.id).some((t) => t.id === c.tubeId)
@@ -1207,7 +1204,21 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       const tw = ctx.measureText(txt).width + 16;
       const placeLeft = x - tw - 12 >= 20;
       const bx = placeLeft ? x - tw - 12 : x + 12;
-      const by = yNode - 10;
+      let by = yNode - 10;
+
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const hit = placedJbRects.some(
+          (r) =>
+            bx < r.x + r.w + 6 &&
+            bx + tw + 6 > r.x &&
+            by < r.y + r.h + 4 &&
+            by + 20 + 4 > r.y
+        );
+        if (!hit) break;
+        by -= 24;
+        yNode -= 24;
+      }
+      placedJbRects.push({ x: bx, y: by, w: tw, h: 20 });
 
       ctx.fillStyle = f.warna;
       ctx.beginPath();

@@ -30,7 +30,7 @@ import {
   OdpBox,
   OpticalConfig,
   ProjectPayload,
-  SavedProject,
+  SavedProjectMeta,
   SpliceConnector,
   TUBE_NAMA,
   TUBE_WARNA,
@@ -70,15 +70,17 @@ import { createEmptyState } from './core/seedData';
 import {
   JsonFileHandle,
   createDemoSavedProject,
-  deleteProjectById,
+  deleteServerProject,
   ensureInitialProject,
-  loadProjects,
+  fetchServerProject,
+  fetchServerProjects,
   openJsonFileWithHandle,
   sanitizeJsonFilename,
   saveJsonFile,
+  saveServerProject,
   setActiveProjectId,
+  setServerActiveProject,
   triggerDownload,
-  upsertProject,
 } from './core/storage';
 import { SpliceCanvas } from './components/SpliceCanvas';
 import { SidePanel } from './components/SidePanel';
@@ -90,6 +92,7 @@ import { SplitterPopup } from './components/SplitterPopup';
 import {
   AppDialog,
   ClosureModal,
+  CreateJoinBoxModal,
   DialogRequest,
   JoinBoxModal,
   OdpInfoModal,
@@ -120,7 +123,11 @@ export default function App() {
 
   const [projectId, setProjectId] = useState<string | null>(initialProject.id);
   const [projectName, setProjectName] = useState<string | null>(initialProject.nama);
-  const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => loadProjects());
+  const [savedProjects, setSavedProjects] = useState<SavedProjectMeta[]>([]);
+  const [serverReady, setServerReady] = useState(false);
+  const [serverDataDir, setServerDataDir] = useState('data/projects');
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const fileHandleRef = useRef<JsonFileHandle | null>(null);
 
@@ -141,6 +148,7 @@ export default function App() {
   const [powerOpen, setPowerOpen] = useState(false);
   const [infoBoxId, setInfoBoxId] = useState<number | null>(null);
   const [joinBoxFeederId, setJoinBoxFeederId] = useState<number | null>(null);
+  const [createJoinParentId, setCreateJoinParentId] = useState<number | null>(null);
   const [closureBoxId, setClosureBoxId] = useState<number | null>(null);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -212,16 +220,32 @@ export default function App() {
     };
   }, []);
 
+  const refreshServerProjects = useCallback(async (showLoader = false) => {
+    if (showLoader) setProjectsLoading(true);
+    try {
+      const resp = await fetchServerProjects();
+      setServerReady(true);
+      setServerDataDir(resp.dataDir || 'data/projects');
+      setSavedProjects(resp.projects);
+      return resp;
+    } catch {
+      setServerReady(false);
+      return null;
+    } finally {
+      if (showLoader) setProjectsLoading(false);
+    }
+  }, []);
+
   const performSave = useCallback(
     (forcedName?: string, forceSaveAs = false) => {
       const name = forcedName ?? stateRef.current.projectName;
       if (!name) {
         setDialog({
           type: 'prompt',
-          title: 'Simpan sebagai file JSON',
-          message: 'Masukkan nama proyek untuk file .json.',
+          title: 'Simpan konfigurasi ke server',
+          message: 'Masukkan nama proyek untuk disimpan sebagai file .json di server.',
           defaultValue: `Jalur_${new Date().toISOString().slice(0, 10)}`,
-          confirmLabel: 'Simpan JSON',
+          confirmLabel: 'Simpan ke Server',
           onConfirm: (val) => {
             const trimmed = (val || '').trim();
             if (!trimmed) return;
@@ -231,28 +255,102 @@ export default function App() {
         return;
       }
       const payload = buildPayload();
-      const jsonText = JSON.stringify(payload, null, 2);
-      const targetHandle = forceSaveAs ? null : fileHandleRef.current;
-
-      void saveJsonFile(name, jsonText, targetHandle).then((res) => {
-        if (res.mode === 'cancelled') return;
-        fileHandleRef.current = res.handle;
-        const saved = upsertProject(stateRef.current.projectId, res.savedName || name, payload);
-        setProjectId(saved.id);
-        setProjectName(saved.nama);
-        setSavedProjects(loadProjects());
-        setDirty(false);
-        const filename = sanitizeJsonFilename(saved.nama);
-        notify(
-          res.mode === 'file'
-            ? `File "${filename}" berhasil disimpan.`
-            : `File "${filename}" berhasil diunduh.`,
-          'ok'
-        );
-      });
+      const targetId = forceSaveAs ? null : stateRef.current.projectId;
+      setSaving(true);
+      void saveServerProject(targetId, name, payload)
+        .then((saved) => {
+          setServerReady(true);
+          setProjectId(saved.id);
+          setProjectName(saved.nama);
+          setActiveProjectId(saved.id);
+          setDirty(false);
+          setSavedProjects((prev) => {
+            const meta: SavedProjectMeta = {
+              id: saved.id,
+              nama: saved.nama,
+              ringkas: saved.ringkas,
+              diubah: saved.diubah,
+              ukuran: saved.ukuran,
+              file: saved.file,
+            };
+            const rest = prev.filter((p) => p.id !== saved.id);
+            return [meta, ...rest];
+          });
+          const labelFile = saved.file || sanitizeJsonFilename(saved.nama);
+          notify(`Tersimpan di server: "${labelFile}".`, 'ok');
+        })
+        .catch((err) => {
+          setServerReady(false);
+          notify(
+            `Gagal menyimpan ke server (${(err as Error).message}). Mengunduh cadangan lokal...`,
+            'warn'
+          );
+          const jsonText = JSON.stringify(payload, null, 2);
+          void saveJsonFile(name, jsonText, fileHandleRef.current).then((res) => {
+            if (res.mode === 'cancelled') return;
+            fileHandleRef.current = res.handle;
+            setProjectName(res.savedName || name);
+            setDirty(false);
+          });
+        })
+        .finally(() => {
+          setSaving(false);
+        });
     },
     [buildPayload, notify]
   );
+
+  // Sync initial project state from server on first mount.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await fetchServerProjects();
+        if (cancelled) return;
+        setServerReady(true);
+        setServerDataDir(resp.dataDir || 'data/projects');
+        if (!resp.initialized && resp.projects.length === 0) {
+          const demo = createDemoSavedProject();
+          const saved = await saveServerProject(demo.id, demo.nama, demo.data);
+          if (cancelled) return;
+          setSavedProjects([
+            {
+              id: saved.id,
+              nama: saved.nama,
+              ringkas: saved.ringkas,
+              diubah: saved.diubah,
+              ukuran: saved.ukuran,
+              file: saved.file,
+            },
+          ]);
+          setProjectId(saved.id);
+          setProjectName(saved.nama);
+          setDirty(false);
+          return;
+        }
+        setSavedProjects(resp.projects);
+        const targetId = resp.activeId || resp.projects[0]?.id || null;
+        if (targetId) {
+          const full = await fetchServerProject(targetId);
+          if (cancelled) return;
+          const norm = normalizePayload(full.data);
+          setItems(norm.items);
+          setCounters(norm.counters);
+          setView(norm.view);
+          setProjectId(full.id);
+          setProjectName(full.nama);
+          setHistory([{ items: cloneItems(norm.items), counters: { ...norm.counters } }]);
+          setHistoryIdx(0);
+          setDirty(false);
+        }
+      } catch {
+        if (!cancelled) setServerReady(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Warn before leaving page if there are unsaved JSON edits
   useEffect(() => {
@@ -565,54 +663,47 @@ export default function App() {
   const handleAddBranch = (parentId: number) => {
     const parent = feederById(items, parentId);
     if (!parent) return;
-    setDialog({
-      type: 'prompt',
-      title: `Buat cabang dari ${parent.nama}`,
-      message: 'Masukkan nama kabel cabang setelah join box.',
-      defaultValue: `${parent.nama} — Cabang ${anakFeeder(items, parentId).length + 1}`,
-      confirmLabel: 'Buat join box',
-      onConfirm: (val) => {
-        const branchName = (val || '').trim() || `Cabang ${items.feeders.length + 1}`;
-        setDialog({
-          type: 'prompt',
-          title: 'Jarak join box (meter)',
-          message: `Jarak titik join box dari pangkal ${parent.nama}.`,
-          defaultValue: '1000',
-          inputType: 'number',
-          confirmLabel: 'Lanjutkan',
-          onConfirm: (distStr) => {
-            const dist = Math.max(0, Number(distStr) || 0);
-            commit((draft, c) => {
-              const f = {
-                id: c.feeder++,
-                nama: branchName,
-                warna: FEEDER_WARNA[draft.feeders.length % FEEDER_WARNA.length],
-                lipat: false,
-                sembunyi: false,
-                indukId: parentId,
-                joinJarak: dist,
-                peta: [] as { i: number; a: number }[],
-              };
-              draft.feeders.push(f);
-              const nCore = 4;
-              addTubeHelper(draft, c, nCore, f.id);
-              const parentCores = draft.cables.filter((cb) =>
-                tubeFeeder(draft, parentId).some((t) => t.id === cb.tubeId)
-              );
-              const childCores = draft.cables.filter((cb) =>
-                tubeFeeder(draft, f.id).some((t) => t.id === cb.tubeId)
-              );
-              f.peta = childCores
-                .map((ca, i) => (parentCores[i] ? { i: parentCores[i].id, a: ca.id } : null))
-                .filter((x): x is { i: number; a: number } => Boolean(x));
-              draft.feederAktif = null;
-            });
-            requestAnimationFrame(() => fitAll());
-            notify(`Join box "${branchName}" dibuat pada ${dist} m.`, 'ok');
-          },
-        });
-      },
+    setCreateJoinParentId(parentId);
+  };
+
+  const handleCreateJoinBranch = (payload: {
+    parentId: number;
+    name: string;
+    distance: number;
+    coreCount: number;
+    color: string;
+    mappings: Array<{ childIdx: number; parentCoreId: number }>;
+  }) => {
+    const { parentId, name, distance, coreCount: branchCores, color, mappings } = payload;
+    commit((draft, c) => {
+      const f = {
+        id: c.feeder++,
+        nama: name,
+        warna: color || FEEDER_WARNA[draft.feeders.length % FEEDER_WARNA.length],
+        lipat: false,
+        sembunyi: false,
+        indukId: parentId,
+        joinJarak: distance,
+        peta: [] as { i: number; a: number }[],
+      };
+      draft.feeders.push(f);
+      addTubeHelper(draft, c, branchCores, f.id);
+      const childCores = draft.cables.filter((cb) =>
+        tubeFeeder(draft, f.id).some((t) => t.id === cb.tubeId)
+      );
+      f.peta = mappings
+        .map((m) =>
+          childCores[m.childIdx] ? { i: m.parentCoreId, a: childCores[m.childIdx].id } : null
+        )
+        .filter((x): x is { i: number; a: number } => Boolean(x));
+      draft.feederAktif = null;
     });
+    setCreateJoinParentId(null);
+    requestAnimationFrame(() => fitAll());
+    notify(
+      `Join box "${name}" (${branchCores} core) dibuat pada ${Math.round(distance).toLocaleString('id-ID')} m.`,
+      'ok'
+    );
   };
 
   const handleEditJoinDistance = (feederId: number) => {
@@ -1005,7 +1096,7 @@ export default function App() {
     id: string | null,
     name: string | null,
     handle: JsonFileHandle | null = null,
-    registerInSession = false
+    persistToServer = false
   ) => {
     try {
       const norm = normalizePayload(raw);
@@ -1015,21 +1106,12 @@ export default function App() {
         urut: { ...norm.counters },
         tampilan: { ...norm.view },
       };
-      let nextId = id;
-      let nextName = name || 'Proyek JSON';
-      if (registerInSession) {
-        const saved = upsertProject(id, nextName, nextPayload);
-        nextId = saved.id;
-        nextName = saved.nama;
-        setSavedProjects(loadProjects());
-      } else {
-        setActiveProjectId(id);
-      }
+      const nextName = name || 'Proyek JSON';
       fileHandleRef.current = handle;
       setItems(norm.items);
       setCounters(norm.counters);
       setView(norm.view);
-      setProjectId(nextId);
+      setProjectId(id);
       setProjectName(nextName);
       setHistory([{ items: cloneItems(norm.items), counters: { ...norm.counters } }]);
       setHistoryIdx(0);
@@ -1037,7 +1119,26 @@ export default function App() {
       setFokusCore(null);
       setSplitterMenu(null);
       setDirty(false);
-      notify(`File "${sanitizeJsonFilename(nextName)}" dibuka.`, 'ok');
+      if (persistToServer) {
+        void saveServerProject(id, nextName, nextPayload)
+          .then((saved) => {
+            setServerReady(true);
+            setProjectId(saved.id);
+            setProjectName(saved.nama);
+            setActiveProjectId(saved.id);
+            void refreshServerProjects(false);
+            notify(`File "${saved.file || sanitizeJsonFilename(saved.nama)}" disimpan ke server.`, 'ok');
+          })
+          .catch((err) => {
+            notify(`Dibuka lokal (gagal simpan ke server: ${(err as Error).message})`, 'warn');
+          });
+      } else {
+        setActiveProjectId(id);
+        if (id && serverReady) {
+          void setServerActiveProject(id).catch(() => {});
+        }
+        notify(`File "${sanitizeJsonFilename(nextName)}" dibuka dari server.`, 'ok');
+      }
     } catch (err) {
       notify(`Gagal membaca file JSON: ${(err as Error).message}`, 'err');
     }
@@ -1052,20 +1153,21 @@ export default function App() {
     setProjectId(null);
     setProjectName(null);
     setActiveProjectId(null);
+    if (serverReady) {
+      void setServerActiveProject(null).catch(() => {});
+    }
     setHistory([{ items: cloneItems(empty.items), counters: { ...empty.counters } }]);
     setHistoryIdx(0);
     setFokusBox(null);
     setFokusCore(null);
     setProjectsOpen(false);
     setDirty(false);
-    notify('Proyek baru siap dimulai. Simpan akan membuat file JSON baru.', 'info');
+    notify('Proyek baru siap dimulai. Klik Simpan untuk menyimpannya di server.', 'info');
   };
 
   const handleLoadDemo = () => {
     const demo = createDemoSavedProject();
-    const saved = upsertProject(demo.id, demo.nama, demo.data);
-    setSavedProjects(loadProjects());
-    applyLoadedPayload(saved.data, saved.id, saved.nama, null, false);
+    applyLoadedPayload(demo.data, demo.id, demo.nama, null, true);
     setProjectsOpen(false);
   };
 
@@ -1321,18 +1423,19 @@ export default function App() {
 
             <button
               type="button"
+              disabled={saving}
               onClick={() => performSave()}
-              title="Simpan sebagai file JSON (Ctrl+S)"
-              className="flex items-center gap-1 whitespace-nowrap rounded-md bg-biru px-2.5 py-1 text-[11.5px] font-semibold text-white hover:opacity-90"
+              title="Simpan konfigurasi ke server (Ctrl+S)"
+              className="flex items-center gap-1 whitespace-nowrap rounded-md bg-biru px-2.5 py-1 text-[11.5px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
             >
               <Save className="h-3.5 w-3.5" />
-              Simpan
+              {saving ? 'Menyimpan...' : 'Simpan'}
             </button>
             <button
               type="button"
               onClick={() => {
-                setSavedProjects(loadProjects());
                 setProjectsOpen(true);
+                void refreshServerProjects(true);
               }}
               className="flex items-center gap-1 whitespace-nowrap rounded-md bg-raise px-2 py-1 text-[11.5px] font-medium text-txt hover:bg-raise2"
             >
@@ -1706,8 +1809,8 @@ export default function App() {
         </div>
 
         {/* Bottom Status Bar (real data counts + save state) */}
-        <footer className="hidden h-[28px] shrink-0 items-center gap-4 border-t border-line bg-panel px-3.5 font-mono text-[10.5px] tabular-nums text-muted md:flex">
-          <div className="flex items-center gap-3.5">
+        <footer className="hidden h-[28px] shrink-0 items-center gap-3 overflow-hidden border-t border-line bg-panel px-3.5 font-mono text-[10.5px] tabular-nums text-muted md:flex">
+          <div className="flex shrink-0 items-center gap-3 whitespace-nowrap">
             <span>
               OTB <strong className="text-txt">{(items.otbs || []).length}</strong>
             </span>
@@ -1731,17 +1834,29 @@ export default function App() {
             </span>
           </div>
 
-          <div className="h-3.5 w-px bg-line" />
+          <div className="h-3.5 w-px shrink-0 bg-line" />
 
-          <span className="truncate text-dim">
+          <span className="shrink-0 whitespace-nowrap text-dim">
             {projectName
-              ? `${projectName} · ${dirty ? 'belum disimpan ke JSON' : 'mode file JSON'}`
-              : 'Belum disimpan · mode file JSON'}
+              ? `${projectName} · ${
+                  dirty
+                    ? serverReady
+                      ? 'belum disimpan ke server'
+                      : 'belum disimpan'
+                    : serverReady
+                      ? 'tersimpan di server'
+                      : 'mode cadangan'
+                }`
+              : serverReady
+                ? 'Proyek baru · belum disimpan ke server'
+                : 'Belum disimpan'}
           </span>
 
-          <span className="hidden text-dim/80 lg:inline">Tanpa localStorage</span>
+          <span className="hidden shrink-0 whitespace-nowrap text-dim/80 lg:inline">
+            {serverReady ? serverDataDir : 'Server belum terhubung'}
+          </span>
 
-          <span className="ml-auto hidden truncate text-dim xl:block">
+          <span className="ml-auto hidden min-w-0 truncate text-dim 2xl:block">
             Spasi + seret: geser · Gulir: zoom · Klik-kanan splice/ODP: hapus · Klik 2× splice: balik arah
           </span>
         </footer>
@@ -1887,31 +2002,63 @@ export default function App() {
         open={projectsOpen}
         projects={savedProjects}
         activeId={projectId}
+        serverDataDir={serverDataDir}
+        serverReady={serverReady}
+        loading={projectsLoading}
         onClose={() => setProjectsOpen(false)}
         onOpenProject={(p) => {
-          applyLoadedPayload(p.data, p.id, p.nama, null, false);
-          setProjectsOpen(false);
+          void fetchServerProject(p.id)
+            .then((full) => {
+              applyLoadedPayload(full.data, full.id, full.nama, null, false);
+              setProjectsOpen(false);
+            })
+            .catch((err) => {
+              notify(`Gagal membuka dari server: ${(err as Error).message}`, 'err');
+            });
         }}
         onDownloadProject={(p) => {
           const filename = sanitizeJsonFilename(p.nama);
-          triggerDownload(filename, JSON.stringify(p.data, null, 2), 'application/json');
-          notify(`File "${filename}" diunduh.`, 'ok');
+          void fetchServerProject(p.id)
+            .then((full) => {
+              triggerDownload(filename, JSON.stringify(full.data, null, 2), 'application/json');
+              notify(`Salinan "${filename}" diunduh.`, 'ok');
+            })
+            .catch((err) => {
+              notify(`Gagal mengunduh dari server: ${(err as Error).message}`, 'err');
+            });
         }}
-        onDeleteProject={(id) => {
-          const next = deleteProjectById(id);
-          setSavedProjects(next);
-          if (projectId === id) {
-            fileHandleRef.current = null;
-            setProjectId(null);
-            setProjectName(null);
-            setDirty(true);
-          }
-          notify('Proyek dihapus dari daftar sesi.', 'info');
+        onDeleteProject={(p) => {
+          setDialog({
+            type: 'confirm',
+            title: 'Hapus file dari server?',
+            message: `File "${p.file || sanitizeJsonFilename(p.nama)}" akan dihapus permanen dari folder server (${serverDataDir}).`,
+            confirmLabel: 'Hapus permanen',
+            danger: true,
+            onConfirm: () => {
+              void deleteServerProject(p.id)
+                .then((res) => {
+                  setSavedProjects(res.projects);
+                  if (projectId === p.id) {
+                    fileHandleRef.current = null;
+                    setProjectId(null);
+                    setProjectName(null);
+                    setDirty(true);
+                  }
+                  notify(`File "${p.file || p.nama}" dihapus dari server.`, 'info');
+                })
+                .catch((err) => {
+                  notify(`Gagal menghapus dari server: ${(err as Error).message}`, 'err');
+                });
+            },
+          });
         }}
         onNewProject={handleNewProject}
         onLoadDemo={handleLoadDemo}
         onDownloadJson={() => {
-          performSave(projectName || undefined, true);
+          const payload = buildPayload();
+          const filename = sanitizeJsonFilename(projectName || 'ftth-core');
+          triggerDownload(filename, JSON.stringify(payload, null, 2), 'application/json');
+          notify(`Salinan "${filename}" diunduh.`, 'ok');
         }}
         onUploadJson={(content, filename) => {
           applyLoadedPayload(content, null, filename.replace(/\.json$/i, ''), null, true);
@@ -1993,6 +2140,13 @@ export default function App() {
             },
           });
         }}
+      />
+
+      <CreateJoinBoxModal
+        items={items}
+        parentFeederId={createJoinParentId}
+        onClose={() => setCreateJoinParentId(null)}
+        onCreate={handleCreateJoinBranch}
       />
 
       <JoinBoxModal

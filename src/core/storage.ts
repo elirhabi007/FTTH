@@ -1,4 +1,4 @@
-import { ProjectPayload, SavedProject } from '../types/ftth';
+import { ProjectPayload, SavedProject, SavedProjectMeta } from '../types/ftth';
 import { ringkasDataText } from './ftthLogic';
 import { createDemoPayload, DEMO_PROJECT_ID, DEMO_PROJECT_NAME } from './seedData';
 
@@ -224,3 +224,87 @@ export async function openJsonFileWithHandle(): Promise<{
     return { status: 'unsupported' };
   }
 }
+
+/* ==================== SERVER JSON STORAGE API ==================== */
+
+export interface ServerProjectsResponse {
+  initialized: boolean;
+  activeId: string | null;
+  dataDir: string;
+  projects: SavedProjectMeta[];
+}
+
+async function readApiError(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body && typeof body.error === 'string' && body.error.trim()) {
+      return body.error;
+    }
+  } catch {
+    // ignore parse error
+  }
+  return `Server merespons dengan status ${res.status}.`;
+}
+
+export async function fetchServerProjects(): Promise<ServerProjectsResponse> {
+  const res = await fetch('/api/projects', { cache: 'no-store' });
+  if (!res.ok) throw new Error(await readApiError(res));
+  return (await res.json()) as ServerProjectsResponse;
+}
+
+export async function fetchServerProject(id: string): Promise<SavedProject> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(await readApiError(res));
+  return (await res.json()) as SavedProject;
+}
+
+export async function saveServerProject(
+  id: string | null,
+  nama: string,
+  payload: ProjectPayload,
+  options?: { setActive?: boolean }
+): Promise<SavedProject> {
+  const body = JSON.stringify({
+    id: id || undefined,
+    nama: nama.trim() || 'Proyek Tanpa Nama',
+    data: payload,
+    setActive: options?.setActive !== false,
+  });
+  const res = id
+    ? await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      })
+    : await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+  if (!res.ok) throw new Error(await readApiError(res));
+  return (await res.json()) as SavedProject;
+}
+
+export async function deleteServerProject(
+  id: string
+): Promise<{ deletedId: string; activeId: string | null; projects: SavedProjectMeta[] }> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(await readApiError(res));
+  return (await res.json()) as {
+    deletedId: string;
+    activeId: string | null;
+    projects: SavedProjectMeta[];
+  };
+}
+
+export async function setServerActiveProject(id: string | null): Promise<void> {
+  const res = await fetch('/api/projects/active', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) throw new Error(await readApiError(res));
+}
+

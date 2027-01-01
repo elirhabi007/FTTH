@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Download, Upload, Plus, Trash2, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 import {
+  CORE_COLORS,
+  FEEDER_WARNA,
   FtthItems,
   OdpBox,
   OpticalConfig,
-  SavedProject,
+  SavedProjectMeta,
   ToastMessage,
 } from '../types/ftth';
 import {
   JENIS_RUGI_LABEL,
+  anakFeeder,
   dayaODP,
   feederById,
   feederOfTube,
@@ -67,8 +70,8 @@ const ModalShell: React.FC<{
     <div
       className={`flex w-full flex-col overflow-hidden rounded-xl border border-line2 bg-panel shadow-2xl ${panelClassName} ${maxWidth}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-raise px-4 py-2.5">
-        <div className="min-w-0">
+      <div className="flex items-center justify-between gap-3 border-b border-line bg-raise px-4 py-2.5">
+        <div className="min-w-0 flex-1">
           <h2 className="truncate font-display text-[16px] font-bold text-txt">{title}</h2>
           {subtitle && <p className="truncate font-mono text-[10.5px] text-dim">{subtitle}</p>}
         </div>
@@ -93,12 +96,15 @@ const ModalShell: React.FC<{
 
 export const ProjectsModal: React.FC<{
   open: boolean;
-  projects: SavedProject[];
+  projects: SavedProjectMeta[];
   activeId: string | null;
+  serverDataDir?: string;
+  serverReady?: boolean;
+  loading?: boolean;
   onClose: () => void;
-  onOpenProject: (p: SavedProject) => void;
-  onDownloadProject: (p: SavedProject) => void;
-  onDeleteProject: (id: string) => void;
+  onOpenProject: (p: SavedProjectMeta) => void;
+  onDownloadProject: (p: SavedProjectMeta) => void;
+  onDeleteProject: (p: SavedProjectMeta) => void;
   onNewProject: () => void;
   onLoadDemo: () => void;
   onDownloadJson: () => void;
@@ -108,6 +114,9 @@ export const ProjectsModal: React.FC<{
   open,
   projects,
   activeId,
+  serverDataDir = 'data/projects',
+  serverReady = false,
+  loading = false,
   onClose,
   onOpenProject,
   onDownloadProject,
@@ -143,8 +152,12 @@ export const ProjectsModal: React.FC<{
 
   return (
     <ModalShell
-      title="Proyek JSON"
-      subtitle="Penyimpanan file JSON langsung · tanpa localStorage"
+      title="Proyek di Server"
+      subtitle={
+        serverReady
+          ? `Semua konfigurasi disimpan di folder server (${serverDataDir})`
+          : 'Mode cadangan memori · server penyimpanan belum terhubung'
+      }
       maxWidth="max-w-2xl"
       onClose={onClose}
     >
@@ -172,7 +185,7 @@ export const ProjectsModal: React.FC<{
               className="flex items-center gap-1 whitespace-nowrap rounded-md bg-raise px-3 py-1.5 text-[11.5px] font-medium text-txt hover:bg-raise2"
             >
               <Download className="h-3.5 w-3.5" />
-              Unduh JSON
+              Unduh cadangan
             </button>
             <button
               type="button"
@@ -180,7 +193,7 @@ export const ProjectsModal: React.FC<{
               className="flex items-center gap-1 whitespace-nowrap rounded-md bg-biru px-3 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90"
             >
               <Upload className="h-3.5 w-3.5" />
-              Buka JSON
+              Impor JSON
             </button>
           </div>
           <input
@@ -192,15 +205,20 @@ export const ProjectsModal: React.FC<{
           />
         </div>
         <p className="rounded-lg border border-line bg-ink/70 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
-          Daftar di bawah hanya aktif selama tab browser terbuka. Gunakan{' '}
-          <strong className="text-txt">Simpan</strong> atau <strong className="text-txt">Unduh JSON</strong>{' '}
-          untuk menyimpan proyek ke file <span className="font-mono text-txt">.json</span>, dan{' '}
-          <strong className="text-txt">Buka JSON</strong> untuk membukanya kembali.
+          Klik <strong className="text-txt">Simpan</strong> untuk menyimpan langsung sebagai file{' '}
+          <span className="font-mono text-txt">.json</span> di folder server{' '}
+          <span className="font-mono text-txt">{serverDataDir}</span>. Gunakan{' '}
+          <strong className="text-txt">Impor JSON</strong> untuk mengunggah file lama ke server, atau{' '}
+          <strong className="text-txt">Unduh cadangan</strong> untuk salinan di komputer Anda.
         </p>
-        {projects.length === 0 ? (
+        {loading ? (
           <p className="py-8 text-center text-[12.5px] text-dim">
-            Belum ada proyek di sesi ini. Klik <strong className="text-txt">Buka JSON</strong> untuk
-            memuat file atau <strong className="text-txt">Proyek baru</strong> untuk memulai.
+            Memuat daftar konfigurasi dari server...
+          </p>
+        ) : projects.length === 0 ? (
+          <p className="py-8 text-center text-[12.5px] text-dim">
+            Belum ada file konfigurasi di server. Klik <strong className="text-txt">Proyek baru</strong>{' '}
+            atau <strong className="text-txt">Impor JSON</strong> untuk menambahkan.
           </p>
         ) : (
           projects.map((p) => (
@@ -211,8 +229,16 @@ export const ProjectsModal: React.FC<{
               }`}
             >
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-semibold text-txt">{p.nama}</div>
-                <div className="mt-0.5 font-mono text-[10px] text-dim">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-[13px] font-semibold text-txt">{p.nama}</span>
+                  {activeId === p.id && (
+                    <span className="shrink-0 rounded bg-biru/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#7ab0ff]">
+                      AKTIF
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[10px] text-dim">
+                  {p.file ? `${p.file} · ` : ''}
                   {p.ringkas} · {p.diubah} · {(p.ukuran / 1024).toFixed(1)} KB
                 </div>
               </div>
@@ -227,16 +253,16 @@ export const ProjectsModal: React.FC<{
                 type="button"
                 onClick={() => onDownloadProject(p)}
                 aria-label={`Unduh JSON ${p.nama}`}
-                title={`Unduh ${p.nama}.json`}
+                title={`Unduh salinan ${p.file || `${p.nama}.json`}`}
                 className="grid h-8 w-8 place-items-center rounded-md bg-raise text-muted hover:bg-raise2 hover:text-txt"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => onDeleteProject(p.id)}
-                aria-label={`Tutup proyek ${p.nama} dari daftar sesi`}
-                title="Hapus dari daftar sesi"
+                onClick={() => onDeleteProject(p)}
+                aria-label={`Hapus file ${p.nama} dari server`}
+                title="Hapus file dari server"
                 className="grid h-8 w-8 place-items-center rounded-md bg-raise text-muted hover:bg-merah hover:text-white"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -741,6 +767,271 @@ export const OdpInfoModal: React.FC<{
   );
 };
 
+/* ==================== CREATE JOIN BOX / BRANCH MODAL ==================== */
+
+export const CreateJoinBoxModal: React.FC<{
+  items: FtthItems;
+  parentFeederId: number | null;
+  onClose: () => void;
+  onCreate: (payload: {
+    parentId: number;
+    name: string;
+    distance: number;
+    coreCount: number;
+    color: string;
+    mappings: Array<{ childIdx: number; parentCoreId: number }>;
+  }) => void;
+}> = ({ items, parentFeederId, onClose, onCreate }) => {
+  const parent = parentFeederId !== null ? feederById(items, parentFeederId) : null;
+  const [name, setName] = useState('');
+  const [distance, setDistance] = useState('1000');
+  const [coreCount, setCoreCount] = useState(2);
+  const [color, setColor] = useState(FEEDER_WARNA[1] || FEEDER_WARNA[0]);
+  const [mapState, setMapState] = useState<Array<number | null>>([]);
+
+  useEffect(() => {
+    if (!parent) return;
+    const parentTubes = tubeFeeder(items, parent.id);
+    const parentCores = items.cables.filter((c) => parentTubes.some((t) => t.id === c.tubeId));
+    const branchNo = anakFeeder(items, parent.id).length + 1;
+    setName(`${parent.nama} — Cabang ${branchNo}`);
+    setDistance('1000');
+    const initialCount = 2;
+    setCoreCount(initialCount);
+    setColor(FEEDER_WARNA[items.feeders.length % FEEDER_WARNA.length] || FEEDER_WARNA[0]);
+    setMapState(Array.from({ length: initialCount }, (_, idx) => parentCores[idx]?.id ?? null));
+  }, [parent?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!parent) return null;
+
+  const parentTubes = tubeFeeder(items, parent.id);
+  const parentCores = items.cables.filter((c) => parentTubes.some((t) => t.id === c.tubeId));
+  const multiTube = parentTubes.length > 1;
+  const tubeLabelById = new Map(parentTubes.map((t, i) => [t.id, `T${i + 1}`]));
+
+  const changeCoreCount = (next: number) => {
+    setCoreCount(next);
+    setMapState((prev) => Array.from({ length: next }, (_, idx) => prev[idx] ?? null));
+  };
+
+  const applyStraight = () => {
+    setMapState(Array.from({ length: coreCount }, (_, idx) => parentCores[idx]?.id ?? null));
+  };
+
+  const clearMappings = () => {
+    setMapState(Array.from({ length: coreCount }, () => null));
+  };
+
+  const setRowParent = (childIdx: number, parentCoreId: number | null) => {
+    setMapState((prev) => {
+      const next = Array.from({ length: coreCount }, (_, i) => prev[i] ?? null);
+      next[childIdx] = parentCoreId;
+      return next;
+    });
+  };
+
+  const mappedCount = mapState.slice(0, coreCount).filter((v) => v !== null).length;
+  const trimmedName = name.trim();
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmedName) return;
+    const mappings = mapState
+      .slice(0, coreCount)
+      .map((parentCoreId, childIdx) =>
+        parentCoreId !== null ? { childIdx, parentCoreId } : null
+      )
+      .filter((x): x is { childIdx: number; parentCoreId: number } => Boolean(x));
+    onCreate({
+      parentId: parent.id,
+      name: trimmedName,
+      distance: Math.max(0, Number(distance) || 0),
+      coreCount,
+      color,
+      mappings,
+    });
+  };
+
+  return (
+    <ModalShell
+      title={`Buat Join Box / Cabang — ${parent.nama}`}
+      subtitle={`Feeder induk tetap lurus (${parentCores.length} core). Pilih jumlah core cabang dan sambungan lintas warna.`}
+      maxWidth="max-w-[680px]"
+      onClose={onClose}
+    >
+      <form onSubmit={submit} className="space-y-4 p-4">
+        <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Nama cabang / Join Box
+            </span>
+            <input
+              type="text"
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Mis. Cabang Timur"
+              className="w-full rounded-md border border-line bg-ink px-3 py-2 text-[12.5px] text-txt focus:border-biru focus:outline-none"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Jarak JB (m)
+            </span>
+            <input
+              type="number"
+              min={0}
+              value={distance}
+              onChange={(e) => setDistance(e.target.value)}
+              className="w-full rounded-md border border-line bg-ink px-3 py-2 text-[12.5px] text-txt focus:border-biru focus:outline-none"
+            />
+          </label>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+          <div>
+            <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Jumlah core kabel cabang
+            </span>
+            <div className="flex flex-nowrap gap-1.5">
+              {[2, 4, 6, 8, 12].map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => changeCoreCount(cnt)}
+                  className={`whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition ${
+                    coreCount === cnt
+                      ? 'border-biru bg-biru text-white'
+                      : 'border-line bg-ink text-txt hover:bg-raise'
+                  }`}
+                >
+                  {cnt} Core
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Warna jalur
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {FEEDER_WARNA.slice(0, 8).map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`Pilih warna ${hex}`}
+                  onClick={() => setColor(hex)}
+                  className={`h-6 w-6 rounded-md border-2 transition ${
+                    color === hex ? 'scale-110 border-white' : 'border-transparent opacity-75 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-line bg-ink/70 p-3">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-txt">
+                Pemetaan Core (Induk → Cabang)
+              </span>
+              <span className="ml-2 text-[11px] text-dim">
+                {mappedCount}/{coreCount} tersambung
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={applyStraight}
+                className="rounded border border-line bg-panel px-2 py-1 text-[11px] font-medium text-txt hover:bg-raise"
+              >
+                Sambung lurus
+              </button>
+              <button
+                type="button"
+                onClick={clearMappings}
+                className="rounded border border-line bg-panel px-2 py-1 text-[11px] font-medium text-muted hover:bg-raise hover:text-txt"
+              >
+                Kosongkan
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+            {Array.from({ length: coreCount }, (_, idx) => {
+              const cc = CORE_COLORS[idx % CORE_COLORS.length];
+              const chosen = mapState[idx] ?? null;
+              return (
+                <div
+                  key={idx}
+                  className="flex items-center gap-2.5 rounded-md border border-line bg-panel px-2.5 py-1.5"
+                >
+                  <span
+                    className="h-3 w-3 shrink-0 rounded-[3px] border border-white/25"
+                    style={{ backgroundColor: cc.hex }}
+                  />
+                  <span className="min-w-[84px] text-[12px] font-medium text-txt">
+                    {idx + 1}. {cc.nama}
+                  </span>
+                  <span className="font-mono text-[11px] text-dim">←</span>
+                  <select
+                    value={chosen ?? ''}
+                    aria-label={`Sumber core ${idx + 1} cabang baru`}
+                    onChange={(e) =>
+                      setRowParent(idx, e.target.value === '' ? null : Number(e.target.value))
+                    }
+                    className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-[11.5px] text-txt focus:border-biru focus:outline-none"
+                  >
+                    <option value="">— tidak disambung —</option>
+                    {parentCores.map((ci) => {
+                      const usedElsewhere = mapState.some(
+                        (v, i) => i < coreCount && i !== idx && v === ci.id
+                      );
+                      if (usedElsewhere) return null;
+                      const tPrefix = multiTube ? `${tubeLabelById.get(ci.tubeId) || ''} · ` : '';
+                      return (
+                        <option key={ci.id} value={ci.id}>
+                          {tPrefix}Core {ci.coreId}. {ci.nama}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          <span className="text-[11px] text-dim">
+            {parent.nama} ({parentCores.length}C) → {coreCount}C cabang · {mappedCount} core dipetakan ·{' '}
+            {Math.round(Math.max(0, Number(distance) || 0)).toLocaleString('id-ID')} m
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md bg-raise px-3.5 py-2 text-[12px] font-medium text-txt hover:bg-raise2"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={!trimmedName}
+              className="rounded-md bg-biru px-4 py-2 text-[12px] font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Buat Join Box
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalShell>
+  );
+};
+
 /* ==================== JOIN BOX MAPPING MODAL ==================== */
 
 export const JoinBoxModal: React.FC<{
@@ -1117,8 +1408,10 @@ export const AppDialog: React.FC<{
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    dialog.onConfirm(dialog.type === 'prompt' ? val : undefined);
+    const fn = dialog.onConfirm;
+    const value = dialog.type === 'prompt' ? val : undefined;
     onClose();
+    fn(value);
   };
 
   return (

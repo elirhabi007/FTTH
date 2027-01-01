@@ -281,12 +281,16 @@ export interface ProjectPayload {
   tampilan: ViewState;
 }
 
-export interface SavedProject {
+export interface SavedProjectMeta {
   id: string;
   nama: string;
   ringkas: string;
   diubah: string;
   ukuran: number;
+  file?: string;
+}
+
+export interface SavedProject extends SavedProjectMeta {
   data: ProjectPayload;
 }
 
