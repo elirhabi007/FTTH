@@ -281,6 +281,14 @@ function sendJsonError(res: Response, status: number, message: string): void {
   res.status(status).json({ error: message });
 }
 
+function formatWriteError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string } | null)?.code;
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return `Server tidak memiliki izin menulis ke folder penyimpanan (${DATA_DIR_DISPLAY}).`;
+  }
+  return fallback;
+}
+
 async function startServer(): Promise<void> {
   ensureDataDir();
 
@@ -323,7 +331,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.patch('/api/projects/active', (req: Request, res: Response) => {
+  const handleSetActive = (req: Request, res: Response) => {
     try {
       const rawId = isPlainObject(req.body) ? req.body.id : null;
       if (rawId === null) {
@@ -344,10 +352,12 @@ async function startServer(): Promise<void> {
       writeMeta({ initialized: true, activeId: id });
       res.json({ activeId: id });
     } catch (err) {
-      console.error('PATCH /api/projects/active error:', err);
-      sendJsonError(res, 500, 'Gagal memperbarui proyek aktif.');
+      console.error('setActive error:', err);
+      sendJsonError(res, 500, formatWriteError(err, 'Gagal memperbarui proyek aktif.'));
     }
-  });
+  };
+  app.patch('/api/projects/active', handleSetActive);
+  app.post('/api/projects/active', handleSetActive);
 
   app.get('/api/projects/:id', (req: Request, res: Response) => {
     const id = sanitizeId(req.params.id);
@@ -421,11 +431,11 @@ async function startServer(): Promise<void> {
       });
     } catch (err) {
       console.error('POST /api/projects error:', err);
-      sendJsonError(res, 500, 'Gagal menyimpan file baru ke server.');
+      sendJsonError(res, 500, formatWriteError(err, 'Gagal menyimpan file baru ke server.'));
     }
   });
 
-  app.put('/api/projects/:id', (req: Request, res: Response) => {
+  const handleSaveById = (req: Request, res: Response) => {
     try {
       const id = sanitizeId(req.params.id);
       if (!id) {
@@ -457,12 +467,14 @@ async function startServer(): Promise<void> {
         data: record.data,
       });
     } catch (err) {
-      console.error('PUT /api/projects/:id error:', err);
-      sendJsonError(res, 500, 'Gagal memperbarui file proyek di server.');
+      console.error('saveById error:', err);
+      sendJsonError(res, 500, formatWriteError(err, 'Gagal memperbarui file proyek di server.'));
     }
-  });
+  };
+  app.put('/api/projects/:id', handleSaveById);
+  app.post('/api/projects/:id/save', handleSaveById);
 
-  app.delete('/api/projects/:id', (req: Request, res: Response) => {
+  const handleDeleteById = (req: Request, res: Response) => {
     try {
       const id = sanitizeId(req.params.id);
       if (!id) {
@@ -486,10 +498,12 @@ async function startServer(): Promise<void> {
         projects: records.map(toMeta),
       });
     } catch (err) {
-      console.error('DELETE /api/projects/:id error:', err);
-      sendJsonError(res, 500, 'Gagal menghapus file proyek dari server.');
+      console.error('deleteById error:', err);
+      sendJsonError(res, 500, formatWriteError(err, 'Gagal menghapus file proyek dari server.'));
     }
-  });
+  };
+  app.delete('/api/projects/:id', handleDeleteById);
+  app.post('/api/projects/:id/delete', handleDeleteById);
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

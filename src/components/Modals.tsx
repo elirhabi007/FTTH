@@ -895,22 +895,30 @@ export const CreateJoinBoxModal: React.FC<{
 
         <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
           <div>
-            <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Jumlah core kabel cabang
-            </span>
-            <div className="flex flex-nowrap gap-1.5">
-              {[2, 4, 6, 8, 12].map((cnt) => (
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted">
+                Jumlah core kabel cabang
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-biru">
+                {coreCount} Core
+              </span>
+            </div>
+            <div className="grid grid-cols-6 gap-1.5">
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((cnt) => (
                 <button
                   key={cnt}
                   type="button"
+                  title={`${cnt} Core`}
+                  aria-label={`${cnt} Core`}
+                  aria-pressed={coreCount === cnt}
                   onClick={() => changeCoreCount(cnt)}
-                  className={`whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[12px] font-semibold transition ${
+                  className={`whitespace-nowrap rounded-md border px-2 py-1.5 text-[12px] font-semibold tabular-nums transition ${
                     coreCount === cnt
                       ? 'border-biru bg-biru text-white'
                       : 'border-line bg-ink text-txt hover:bg-raise'
                   }`}
                 >
-                  {cnt} Core
+                  {cnt}C
                 </button>
               ))}
             </div>
@@ -920,7 +928,7 @@ export const CreateJoinBoxModal: React.FC<{
             <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-muted">
               Warna jalur
             </span>
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <div className="grid grid-cols-3 gap-1.5 pt-1">
               {FEEDER_WARNA.slice(0, 8).map((hex) => (
                 <button
                   key={hex}
