@@ -30,6 +30,7 @@ import {
   tubeFeeder,
   tubeOf,
   uraiKoordinat,
+  usedParentCoresByOtherBranches,
   warnaPort,
   warnaRasio,
 } from '../core/ftthLogic';
@@ -793,19 +794,23 @@ export const CreateJoinBoxModal: React.FC<{
     if (!parent) return;
     const parentTubes = tubeFeeder(items, parent.id);
     const parentCores = items.cables.filter((c) => parentTubes.some((t) => t.id === c.tubeId));
+    const usedBySiblings = usedParentCoresByOtherBranches(items, parent.id);
+    const availableCores = parentCores.filter((c) => !usedBySiblings.has(c.id));
     const branchNo = anakFeeder(items, parent.id).length + 1;
     setName(`${parent.nama} — Cabang ${branchNo}`);
     setDistance('1000');
     const initialCount = 2;
     setCoreCount(initialCount);
     setColor(FEEDER_WARNA[items.feeders.length % FEEDER_WARNA.length] || FEEDER_WARNA[0]);
-    setMapState(Array.from({ length: initialCount }, (_, idx) => parentCores[idx]?.id ?? null));
+    setMapState(Array.from({ length: initialCount }, (_, idx) => availableCores[idx]?.id ?? null));
   }, [parent?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!parent) return null;
 
   const parentTubes = tubeFeeder(items, parent.id);
   const parentCores = items.cables.filter((c) => parentTubes.some((t) => t.id === c.tubeId));
+  const usedBySiblings = usedParentCoresByOtherBranches(items, parent.id);
+  const availableParentCores = parentCores.filter((c) => !usedBySiblings.has(c.id));
   const multiTube = parentTubes.length > 1;
   const tubeLabelById = new Map(parentTubes.map((t, i) => [t.id, `T${i + 1}`]));
 
@@ -815,7 +820,7 @@ export const CreateJoinBoxModal: React.FC<{
   };
 
   const applyStraight = () => {
-    setMapState(Array.from({ length: coreCount }, (_, idx) => parentCores[idx]?.id ?? null));
+    setMapState(Array.from({ length: coreCount }, (_, idx) => availableParentCores[idx]?.id ?? null));
   };
 
   const clearMappings = () => {
@@ -939,14 +944,15 @@ export const CreateJoinBoxModal: React.FC<{
                 Pemetaan Core (Induk → Cabang)
               </span>
               <span className="ml-2 text-[11px] text-dim">
-                {mappedCount}/{coreCount} tersambung
+                {mappedCount}/{coreCount} tersambung · {availableParentCores.length} core induk tersedia
               </span>
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={applyStraight}
-                className="rounded border border-line bg-panel px-2 py-1 text-[11px] font-medium text-txt hover:bg-raise"
+                disabled={availableParentCores.length === 0}
+                className="rounded border border-line bg-panel px-2 py-1 text-[11px] font-medium text-txt hover:bg-raise disabled:cursor-not-allowed disabled:opacity-45"
               >
                 Sambung lurus
               </button>
@@ -959,6 +965,12 @@ export const CreateJoinBoxModal: React.FC<{
               </button>
             </div>
           </div>
+
+          {availableParentCores.length === 0 && (
+            <p className="mb-2.5 rounded-md border border-jingga/40 bg-jingga/10 px-2.5 py-1.5 text-[11px] text-jingga">
+              Semua core pada {parent.nama} sudah digunakan oleh cabang lain. Kosongkan salah satu pemetaan di cabang lain jika ingin memindahkannya.
+            </p>
+          )}
 
           <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
             {Array.from({ length: coreCount }, (_, idx) => {
@@ -987,14 +999,16 @@ export const CreateJoinBoxModal: React.FC<{
                   >
                     <option value="">— tidak disambung —</option>
                     {parentCores.map((ci) => {
-                      const usedElsewhere = mapState.some(
+                      const usedElsewhereInForm = mapState.some(
                         (v, i) => i < coreCount && i !== idx && v === ci.id
                       );
-                      if (usedElsewhere) return null;
+                      if (usedElsewhereInForm) return null;
+                      const usedByBranch = usedBySiblings.get(ci.id);
                       const tPrefix = multiTube ? `${tubeLabelById.get(ci.tubeId) || ''} · ` : '';
                       return (
-                        <option key={ci.id} value={ci.id}>
+                        <option key={ci.id} value={ci.id} disabled={Boolean(usedByBranch)}>
                           {tPrefix}Core {ci.coreId}. {ci.nama}
+                          {usedByBranch ? ` (dipakai di ${usedByBranch})` : ''}
                         </option>
                       );
                     })}
@@ -1040,7 +1054,8 @@ export const JoinBoxModal: React.FC<{
   onClose: () => void;
   onMapCore: (feederId: number, childCoreId: number, parentCoreId: number | null) => void;
   onStraightMap: (feederId: number) => void;
-}> = ({ items, feederId, onClose, onMapCore, onStraightMap }) => {
+  onOpenBranch?: (feederId: number) => void;
+}> = ({ items, feederId, onClose, onMapCore, onStraightMap, onOpenBranch }) => {
   const f = feederId !== null ? feederById(items, feederId) : null;
   const induk = f && f.indukId !== null ? feederById(items, f.indukId) : null;
   if (!f || !induk) return null;
@@ -1051,21 +1066,35 @@ export const JoinBoxModal: React.FC<{
   const coreAnak = items.cables.filter((c) =>
     tubeFeeder(items, f.id).some((t) => t.id === c.tubeId)
   );
+  const usedBySiblings = usedParentCoresByOtherBranches(items, induk.id, f.id);
+  const multiTube = tubeFeeder(items, induk.id).length > 1;
+  const tubeLabelById = new Map(tubeFeeder(items, induk.id).map((t, i) => [t.id, `T${i + 1}`]));
 
   return (
     <ModalShell
       title={`Pemetaan core — ${induk.nama} → ${f.nama}`}
-      subtitle={`${coreInduk.length} core induk · ${coreAnak.length} core cabang · join di ${Math.round(f.joinJarak || 0).toLocaleString('id-ID')} m`}
-      maxWidth="max-w-xl"
+      subtitle={`${coreInduk.length} core induk · ${coreAnak.length} core cabang · join di ${Math.round(f.joinJarak || 0).toLocaleString('id-ID')} m${usedBySiblings.size > 0 ? ` · ${usedBySiblings.size} dipakai cabang lain` : ''}`}
+      maxWidth="max-w-[660px]"
       onClose={onClose}
       headerActions={
-        <button
-          type="button"
-          onClick={() => onStraightMap(f.id)}
-          className="rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-biru hover:text-white"
-        >
-          Sambung lurus
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => onStraightMap(f.id)}
+            className="whitespace-nowrap rounded-md bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-txt hover:bg-biru hover:text-white"
+          >
+            Sambung lurus
+          </button>
+          {onOpenBranch && (
+            <button
+              type="button"
+              onClick={() => onOpenBranch(f.id)}
+              className="whitespace-nowrap rounded-md bg-biru px-2.5 py-1.5 text-[11.5px] font-semibold text-white hover:opacity-90"
+            >
+              Buka cabang
+            </button>
+          )}
+        </>
       }
     >
       <div className="space-y-2 p-4">
@@ -1094,11 +1123,14 @@ export const JoinBoxModal: React.FC<{
               >
                 <option value="">— tidak disambung —</option>
                 {coreInduk.map((ci) => {
-                  const usedElsewhere = f.peta.some((m) => m.i === ci.id && m.a !== ca.id);
-                  if (usedElsewhere) return null;
+                  const usedInSameBranch = f.peta.some((m) => m.i === ci.id && m.a !== ca.id);
+                  if (usedInSameBranch) return null;
+                  const usedByBranch = usedBySiblings.get(ci.id);
+                  const tPrefix = multiTube ? `${tubeLabelById.get(ci.tubeId) || ''} · ` : '';
                   return (
-                    <option key={ci.id} value={ci.id}>
-                      Core {ci.coreId}. {ci.nama}
+                    <option key={ci.id} value={ci.id} disabled={Boolean(usedByBranch)}>
+                      {tPrefix}Core {ci.coreId}. {ci.nama}
+                      {usedByBranch ? ` (dipakai di ${usedByBranch})` : ''}
                     </option>
                   );
                 })}

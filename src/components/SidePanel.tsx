@@ -41,7 +41,6 @@ interface SidePanelProps {
   onRenameFeeder: (feederId: number) => void;
   onDeleteFeeder: (feederId: number) => void;
   onAddFeeder: (coreCount: number) => void;
-  onAddTubeToFeeder: (feederId: number, coreCount: number) => void;
   onAddBranch: (parentFeederId: number) => void;
   onOpenJoinMapping: (feederId: number) => void;
   onEditJoinDistance: (feederId: number) => void;
@@ -67,7 +66,6 @@ export const SidePanel: React.FC<SidePanelProps> = ({
   onRenameFeeder,
   onDeleteFeeder,
   onAddFeeder,
-  onAddTubeToFeeder,
   onAddBranch,
   onOpenJoinMapping,
   onEditJoinDistance,
@@ -145,16 +143,6 @@ export const SidePanel: React.FC<SidePanelProps> = ({
         <button
           type="button"
           onClick={() => {
-            onAddTubeToFeeder(f.id, newCoreCount);
-            setMenuFeederId(null);
-          }}
-          className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-txt hover:bg-raise"
-        >
-          Tambah tube ({newCoreCount} core)
-        </button>
-        <button
-          type="button"
-          onClick={() => {
             onAddBranch(f.id);
             setMenuFeederId(null);
           }}
@@ -198,16 +186,6 @@ export const SidePanel: React.FC<SidePanelProps> = ({
           </>
         )}
         <div className="my-1 border-t border-line" />
-        <button
-          type="button"
-          onClick={() => {
-            onToggleFeeder(f.id, 'lipat');
-            setMenuFeederId(null);
-          }}
-          className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-txt hover:bg-raise"
-        >
-          {f.lipat ? 'Buka isi feeder' : 'Lipat jadi satu garis'}
-        </button>
         <button
           type="button"
           onClick={() => {

@@ -1425,7 +1425,7 @@ export const SpliceCanvas: React.FC<SpliceCanvasProps> = ({
       />
 
       {!isEmpty && mode !== 'select' && !(mode === 'cable' && items.cables.length > 0) && (
-        <div className="pointer-events-none absolute left-3 top-3 max-w-[calc(100%-170px)] rounded-md border border-biru/40 bg-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-txt shadow-sm">
+        <div className="pointer-events-none absolute left-1/2 top-3 z-10 max-w-[calc(100%-320px)] -translate-x-1/2 truncate rounded-md border border-biru/40 bg-panel/95 px-2.5 py-1.5 text-[11px] font-medium text-txt shadow-sm">
           {mode === 'box'
             ? 'Mode Tambah ODP · Klik 2× di area kosong untuk memasang · Esc untuk batal'
             : mode === 'connect'

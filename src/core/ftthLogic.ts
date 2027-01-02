@@ -202,6 +202,27 @@ export function anakFeeder(items: FtthItems, id: number): Feeder[] {
   return items.feeders.filter((f) => f.indukId === id);
 }
 
+/**
+ * Returns a map of parentCableId -> branch feeder name for every parent core
+ * already tapped by another branch of the same parent feeder.
+ */
+export function usedParentCoresByOtherBranches(
+  items: FtthItems,
+  parentFeederId: number,
+  excludeBranchId?: number
+): Map<number, string> {
+  const used = new Map<number, string>();
+  anakFeeder(items, parentFeederId).forEach((branch) => {
+    if (excludeBranchId !== undefined && branch.id === excludeBranchId) return;
+    branch.peta.forEach((m) => {
+      if (m.i !== null && m.i !== undefined && !used.has(m.i)) {
+        used.set(m.i, branch.nama);
+      }
+    });
+  });
+  return used;
+}
+
 export function tubeFeeder(items: FtthItems, fid: number): Tube[] {
   return items.tubes.filter((t) => t.feederId === fid);
 }

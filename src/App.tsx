@@ -63,6 +63,7 @@ import {
   segarkanBox,
   tahapDari,
   tubeFeeder,
+  usedParentCoresByOtherBranches,
   xDokAkhir,
   MARGIN_KIRI,
 } from './core/ftthLogic';
@@ -83,6 +84,7 @@ import {
   triggerDownload,
 } from './core/storage';
 import { SpliceCanvas } from './components/SpliceCanvas';
+import { TopologyOverview } from './components/TopologyOverview';
 import { SidePanel } from './components/SidePanel';
 import { DashboardView } from './components/DashboardView';
 import { MapView } from './components/MapView';
@@ -457,20 +459,48 @@ export default function App() {
     });
   };
 
+  const openFeederDetail = useCallback(
+    (fid: number) => {
+      commit((d) => {
+        const f = d.feeders.find((x) => x.id === fid);
+        if (f) {
+          f.lipat = false;
+          f.sembunyi = false;
+        }
+        d.feederAktif = fid;
+      });
+      requestAnimationFrame(() => fitAll());
+    },
+    [commit, fitAll]
+  );
+
   const jumpToOdp = (boxId: number) => {
     setActiveView('desain');
     setFokusCore(null);
     setFokusBox(boxId);
     const b = items.boxes.find((x) => x.id === boxId);
     if (!b) return;
-    const canvasEl = document.querySelector('[data-testid="splice-canvas"]') as HTMLElement | null;
-    const cw = canvasEl?.clientWidth || 1000;
-    const ch = canvasEl?.clientHeight || 620;
-    setView((v) => ({
-      ...v,
-      offsetX: cw / 2 - centerOf(b) * v.scale,
-      offsetY: ch / 3 - b.y * v.scale,
-    }));
+    const needOpenFeeder = items.feederAktif !== b.feederId;
+    if (needOpenFeeder) {
+      commit((d) => {
+        const f = d.feeders.find((x) => x.id === b.feederId);
+        if (f) {
+          f.lipat = false;
+          f.sembunyi = false;
+        }
+        d.feederAktif = b.feederId;
+      });
+    }
+    requestAnimationFrame(() => {
+      const canvasEl = document.querySelector('[data-testid="splice-canvas"]') as HTMLElement | null;
+      const cw = canvasEl?.clientWidth || 1000;
+      const ch = canvasEl?.clientHeight || 620;
+      setView((v) => ({
+        ...v,
+        offsetX: cw / 2 - centerOf(b) * v.scale,
+        offsetY: ch / 3 - b.y * v.scale,
+      }));
+    });
   };
 
   // Feeder / Tube mutations
@@ -547,13 +577,6 @@ export default function App() {
         notify(`Feeder "${nama}" ditambahkan (${nCores} core).`, 'ok');
       },
     });
-  };
-
-  const handleAddTubeToFeeder = (feederId: number, nCores: number) => {
-    commit((draft, c) => {
-      addTubeHelper(draft, c, nCores, feederId);
-    });
-    notify(`Tube baru (${nCores} core) ditambahkan.`, 'ok');
   };
 
   const handleRenameFeeder = (feederId: number) => {
@@ -691,10 +714,17 @@ export default function App() {
       const childCores = draft.cables.filter((cb) =>
         tubeFeeder(draft, f.id).some((t) => t.id === cb.tubeId)
       );
+      const usedBySiblings = usedParentCoresByOtherBranches(draft, parentId, f.id);
+      const takenInThisBranch = new Set<number>();
       f.peta = mappings
-        .map((m) =>
-          childCores[m.childIdx] ? { i: m.parentCoreId, a: childCores[m.childIdx].id } : null
-        )
+        .map((m) => {
+          if (!childCores[m.childIdx]) return null;
+          if (usedBySiblings.has(m.parentCoreId) || takenInThisBranch.has(m.parentCoreId)) {
+            return null;
+          }
+          takenInThisBranch.add(m.parentCoreId);
+          return { i: m.parentCoreId, a: childCores[m.childIdx].id };
+        })
         .filter((x): x is { i: number; a: number } => Boolean(x));
       draft.feederAktif = null;
     });
@@ -1550,7 +1580,6 @@ export default function App() {
                   onRenameFeeder={handleRenameFeeder}
                   onDeleteFeeder={handleDeleteFeeder}
                   onAddFeeder={handleAddFeeder}
-                  onAddTubeToFeeder={handleAddTubeToFeeder}
                   onAddBranch={handleAddBranch}
                   onOpenJoinMapping={(fid) => setJoinBoxFeederId(fid)}
                   onEditJoinDistance={handleEditJoinDistance}
@@ -1568,29 +1597,53 @@ export default function App() {
                 />
               </div>
 
-              <main className="min-w-0 flex-1">
-                <SpliceCanvas
-                  items={items}
-                  mode={mode}
-                  view={view}
-                  fokusCore={fokusCore}
-                  fokusBox={fokusBox}
-                  fokusBoxCores={fokusBoxCores}
-                  onViewChange={setView}
-                  onPlaceFirstFeeder={handlePlaceFirstFeeder}
-                  onAddBoxAt={handleAddBoxAt}
-                  onOpenSplitterMenu={(box, x, y) => setSplitterMenu({ boxId: box.id, x, y })}
-                  onCloseSplitterMenu={() => setSplitterMenu(null)}
-                  onAddConnector={handleAddConnector}
-                  onAddLink={handleAddLink}
-                  onDeleteConnector={handleDeleteConnector}
-                  onDeleteLink={handleDeleteLink}
-                  onFlipConnectorDir={handleFlipConnectorDir}
-                  onDeleteBox={handleDeleteBox}
-                  onMoveBox={handleMoveBox}
-                  onNotify={notify}
-                  onFitAll={fitAll}
-                />
+              <main className="relative min-w-0 flex-1">
+                {items.feederAktif === null && items.feeders.length > 0 ? (
+                  <TopologyOverview
+                    items={items}
+                    onOpenFeeder={openFeederDetail}
+                    onOpenJoinBox={(fid) => setJoinBoxFeederId(fid)}
+                  />
+                ) : (
+                  <>
+                    <SpliceCanvas
+                      items={items}
+                      mode={mode}
+                      view={view}
+                      fokusCore={fokusCore}
+                      fokusBox={fokusBox}
+                      fokusBoxCores={fokusBoxCores}
+                      onViewChange={setView}
+                      onPlaceFirstFeeder={handlePlaceFirstFeeder}
+                      onAddBoxAt={handleAddBoxAt}
+                      onOpenSplitterMenu={(box, x, y) => setSplitterMenu({ boxId: box.id, x, y })}
+                      onCloseSplitterMenu={() => setSplitterMenu(null)}
+                      onAddConnector={handleAddConnector}
+                      onAddLink={handleAddLink}
+                      onDeleteConnector={handleDeleteConnector}
+                      onDeleteLink={handleDeleteLink}
+                      onFlipConnectorDir={handleFlipConnectorDir}
+                      onDeleteBox={handleDeleteBox}
+                      onMoveBox={handleMoveBox}
+                      onNotify={notify}
+                      onFitAll={fitAll}
+                    />
+                    {items.feederAktif !== null && items.feeders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          commit((d) => {
+                            d.feederAktif = null;
+                          });
+                        }}
+                        className="absolute left-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-line bg-panel/95 px-2.5 py-1.5 text-[11.5px] font-medium text-txt shadow-sm transition hover:bg-raise"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        Semua feeder
+                      </button>
+                    )}
+                  </>
+                )}
               </main>
             </>
           )}
@@ -2154,9 +2207,20 @@ export default function App() {
         feederId={joinBoxFeederId}
         onClose={() => setJoinBoxFeederId(null)}
         onMapCore={(fid, childCoreId, parentCoreId) => {
+          const targetBranch = feederById(items, fid);
+          if (targetBranch && targetBranch.indukId !== null && parentCoreId !== null) {
+            const usedBySiblings = usedParentCoresByOtherBranches(items, targetBranch.indukId, fid);
+            const conflict = usedBySiblings.get(parentCoreId);
+            if (conflict) {
+              notify(`Core induk ini sudah dipakai di cabang "${conflict}".`, 'warn');
+              return;
+            }
+          }
           commit((d) => {
             const f = d.feeders.find((x) => x.id === fid);
-            if (!f) return;
+            if (!f || f.indukId === null) return;
+            const usedBySiblings = usedParentCoresByOtherBranches(d, f.indukId, f.id);
+            if (parentCoreId !== null && usedBySiblings.has(parentCoreId)) return;
             f.peta = f.peta.filter((m) => m.a !== childCoreId);
             if (parentCoreId !== null) f.peta.push({ i: parentCoreId, a: childCoreId });
           }, true);
@@ -2165,16 +2229,23 @@ export default function App() {
           commit((d) => {
             const f = d.feeders.find((x) => x.id === fid);
             if (!f || f.indukId === null) return;
-            const ci = d.cables.filter((c) =>
-              tubeFeeder(d, f.indukId!).some((t) => t.id === c.tubeId)
+            const usedBySiblings = usedParentCoresByOtherBranches(d, f.indukId, f.id);
+            const availableCi = d.cables.filter(
+              (c) =>
+                tubeFeeder(d, f.indukId!).some((t) => t.id === c.tubeId) &&
+                !usedBySiblings.has(c.id)
             );
             const ca = d.cables.filter((c) =>
               tubeFeeder(d, f.id).some((t) => t.id === c.tubeId)
             );
             f.peta = ca
-              .map((c, i) => (ci[i] ? { i: ci[i].id, a: c.id } : null))
+              .map((c, i) => (availableCi[i] ? { i: availableCi[i].id, a: c.id } : null))
               .filter((x): x is { i: number; a: number } => Boolean(x));
           }, true);
+        }}
+        onOpenBranch={(fid) => {
+          setJoinBoxFeederId(null);
+          openFeederDetail(fid);
         }}
       />
 

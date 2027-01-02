@@ -19,6 +19,7 @@ import {
   totalJoinJarak,
   totalNetworkMeters,
   uraiKoordinat,
+  usedParentCoresByOtherBranches,
 } from './ftthLogic';
 import { createDemoPayload, createEmptyState } from './seedData';
 
@@ -371,4 +372,23 @@ test('hitungLayout and relayoutItems keep all visible feeders separated without 
     assert.equal(boxTampil(items, b), false);
   });
 });
+
+test('usedParentCoresByOtherBranches locks parent cores already tapped by sibling branches', () => {
+  const payload = createDemoPayload();
+  const { items } = payload;
+  const parent = items.feeders[0];
+  const branch = items.feeders.find((f) => f.indukId === parent.id);
+  assert.ok(branch);
+  assert.ok(branch.peta.length > 0);
+
+  const usedForNewBranch = usedParentCoresByOtherBranches(items, parent.id);
+  branch.peta.forEach((m) => {
+    assert.equal(usedForNewBranch.get(m.i), branch.nama);
+  });
+
+  // When editing the owning branch itself, its own mappings are not locked out.
+  const usedForSelf = usedParentCoresByOtherBranches(items, parent.id, branch.id);
+  assert.equal(usedForSelf.size, 0);
+});
+
 
